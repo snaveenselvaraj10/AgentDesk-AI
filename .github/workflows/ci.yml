@@ -38,7 +38,8 @@ jobs:
       - name: Compile Python files
         run: >-
           python -m py_compile
-          agent.py main.py rag.py ingest.py tests/test_rag.py
+          agent.py main.py rag.py ingest.py agents/__init__.py
+          agents/workflow.py tests/test_rag.py tests/test_workflow.py
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v

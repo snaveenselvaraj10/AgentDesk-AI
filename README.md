@@ -1,11 +1,11 @@
-# AgentDesk AI — Phase 2: Agentic RAG
+# AgentDesk AI — Phase 3: Agentic RAG Workflow
 
 [![CI](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml)
 
-A terminal-based IT support assistant using Google ADK and cloud Gemini
-inference, grounded in a persistent local knowledge base. Retrieval and
-embeddings run locally on CPU; no local language model, Ollama, or connection
-to real enterprise systems is used.
+A terminal-based IT support assistant using Google ADK workflow agents and
+cloud Gemini inference, grounded in a persistent local knowledge base.
+Retrieval and embeddings run locally on CPU; no local language model, Ollama,
+or connection to real enterprise systems is used.
 
 ## Architecture
 
@@ -17,16 +17,44 @@ data/it_support_kb.txt
     -> native ChromaDB PersistentClient (cosine distance, chroma_db/)
 
 Chat:
-Terminal -> ADK Runner -> LlmAgent -> retrieve_knowledge function tool
-                                  -> local ChromaDB + cached CPU embeddings
-                            -> Gemini Developer API -> terminal response
+Terminal -> ADK Runner -> SequentialAgent
+                            -> Coordinator
+                            -> ParallelAgent: Knowledge + Diagnostic
+                            -> LoopAgent (max 2): Resolution + Validation
+                            -> validated response -> terminal
+
+Knowledge -> retrieve_knowledge function tool
+          -> local ChromaDB + cached CPU embeddings
+All LlmAgents -> Gemini Developer API
 ```
 
 Ingestion is run explicitly, not on application startup. `InMemorySessionService`
-continues to preserve chat history for the current run; `reset` starts a fresh
-session and `exit` quits. Retrieval does not call Gemini. The agent uses Gemini
-for conversation responses and is instructed to cite retrieved KB IDs, separate
-general advice from documented procedures, and avoid inventing policies.
+preserves chat history within a conversation; each request clears the prior
+workflow output keys without replacing the session. `reset` starts a fresh
+session and `exit` quits. Retrieval does not call Gemini. A final response is
+shown only when the Validation agent approves a non-empty proposal; otherwise
+the assistant reports that it could not validate the proposed steps and
+recommends contacting the IT help desk.
+
+## Phase 3 workflow
+
+Five specialized LlmAgents share the current request and workflow results using
+ADK session state and `output_key`:
+
+1. **Coordinator** classifies the reported issue.
+2. **Knowledge** retrieves relevant KB articles using the existing RAG tool,
+   while **Diagnostic** analyzes only reported symptoms. These run in parallel.
+3. **Resolution** drafts grounded troubleshooting steps.
+4. **Validation** checks evidence, correctness, and safety. Rejected proposals
+   are revised at most once; approval exits the loop early.
+
+The terminal shows concise traces based on actual agent and tool events, not
+intermediate agent text or model reasoning. Validation status is printed once
+per model response with its loop iteration, such as `Validation: APPROVED
+(iteration 1)`. Contentless callback events do not create duplicate traces.
+The root workflow returns only the validated final proposal. If both validation
+attempts fail, the proposed steps are not displayed as an approved answer. No
+ticket, account, device, or network operation is performed.
 
 ## Knowledge base format
 
@@ -88,7 +116,7 @@ embeds the current articles on CPU in small batches. Later runs reuse the
 cached model and skip unchanged article chunks. The database is stored in
 `chroma_db/`.
 
-Start the terminal assistant:
+Start the terminal workflow assistant:
 
 ```powershell
 python main.py
@@ -110,16 +138,19 @@ agent should say so and clearly label any general troubleshooting advice.
 
 ## Validation
 
-Run the Phase 2 tests and basic checks from the project root:
+Run tests and basic checks from the project root:
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m py_compile agent.py main.py rag.py ingest.py tests\test_rag.py
+python -m py_compile agent.py main.py rag.py ingest.py agents\__init__.py agents\workflow.py tests\test_rag.py tests\test_workflow.py
 python -m pip check
 ```
 
-Local retrieval tests use temporary Chroma databases and mocked embeddings, so
-they do not call Gemini or download the embedding model.
+Local tests use temporary Chroma databases, mocked embeddings, and scripted
+ADK model responses. They do not call Gemini or download the embedding model.
+Workflow tests verify Knowledge and Diagnostic overlap, shared state,
+per-request state clearing, validation outcomes, early exit, and the two-pass
+limit.
 
 **Local model smoke check:** Ingestion stored all 50 articles as 50 chunks.
 An actual local query for an unexpected MFA approval returned `KB-039` as its
@@ -136,20 +167,30 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   unauthenticated rate-limit warning; no Hugging Face token is required here.
 - `langchain-community` currently emits a package maintenance/deprecation
   warning, but remains the requested source for `TextLoader`.
-- Retrieval quality depends on the query and the small example corpus; users
-  should verify procedures and escalate when documentation is insufficient.
+- Google ADK 2.17.1 marks `SequentialAgent`, `ParallelAgent`, and `LoopAgent`
+  deprecated in favor of a newer `Workflow` API. They are retained because
+  this phase explicitly requires them and the newer API is not yet a substitute
+  for LlmAgent sub-agents.
+- Retrieval quality depends on the query and small example corpus. Model-based
+  validation is a best-effort check, not a substitute for human IT review.
+- Each request may use multiple Gemini calls: one classification, parallel
+  knowledge and diagnostic runs, then up to two resolution/validation passes.
 - Gemini chat still requires a valid API key, network access, and available
   model quota. Retrieval alone makes no Gemini request.
 
 ## Project files
 
-- `agent.py`: ADK `LlmAgent`, safety instructions, and retrieval tool.
-- `main.py`: terminal chat, session persistence, reset/exit, and API error
-  handling.
+- `agent.py`: exports the configured root workflow and project path.
+- `agents/workflow.py`: five specialized LlmAgents, native ADK workflow
+  composition, state handling, validation, and final-response gating.
+- `main.py`: terminal chat, session persistence, actual event traces, reset/
+  exit, and API error handling.
 - `ingest.py`: TextLoader parsing, article-aware chunking, and idempotent native
   Chroma ingestion.
 - `rag.py`: cached CPU embedding model and local Chroma similarity retrieval.
 - `data/it_support_kb.txt`: the fictional IT support articles.
 - `tests/test_rag.py`: local tests for ingestion and retrieval behavior.
+- `tests/test_workflow.py`: mocked workflow structure, state reset, approval,
+  escalation, and final-response tests.
 - `requirements.txt`: Phase 1 dependencies, Phase 2 RAG dependencies, and
   compatible telemetry pins.

@@ -1,0 +1,346 @@
+import asyncio
+import unittest
+from collections.abc import AsyncGenerator
+from types import SimpleNamespace
+from typing import ClassVar
+
+from google.adk.agents import LoopAgent, ParallelAgent, SequentialAgent
+from google.adk.models.base_llm import BaseLlm
+from google.adk.models.llm_request import LlmRequest
+from google.adk.models.llm_response import LlmResponse
+from google.adk.runners import Runner
+from google.adk.sessions import InMemorySessionService
+from google.genai import types
+
+from agent import root_agent
+from agents.workflow import (
+    APPROVED_KEY,
+    CLASSIFICATION_KEY,
+    CURRENT_REQUEST_KEY,
+    DIAGNOSTIC_KEY,
+    KNOWLEDGE_KEY,
+    NOT_VALIDATED_RESPONSE,
+    RESOLUTION_KEY,
+    VALIDATION_KEY,
+    WORKFLOW_STATE_KEYS,
+    coordinator_agent,
+    diagnostic_agent,
+    is_resolution_approved,
+    knowledge_agent,
+    provide_final_response,
+    resolution_agent,
+    resolution_validation_loop,
+    stop_loop_when_approved,
+    validation_instructions,
+    validation_outcome,
+    validation_agent,
+    workflow_state_delta,
+    knowledge_instructions,
+    resolution_instructions,
+)
+from main import trace_agent_event
+from rag import retrieve_knowledge
+
+
+class ScriptedLlm(BaseLlm):
+    model: str = "mock"
+    agent_role: str
+    responses: list[str]
+    parallel_barrier: ClassVar[asyncio.Barrier | None] = None
+    parallel_arrivals: ClassVar[int] = 0
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse, None]:
+        if stream:
+            raise AssertionError("Scripted model only supports non-streaming requests.")
+        if not llm_request.contents:
+            raise AssertionError("ADK sent an empty model request.")
+        if self.agent_role in {"knowledge", "diagnostic"}:
+            barrier = self.parallel_barrier
+            if barrier is not None:
+                type(self).parallel_arrivals += 1
+                await asyncio.wait_for(barrier.wait(), timeout=2)
+        response = self.responses.pop(0)
+        yield LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[types.Part(text=response)],
+            ),
+            usageMetadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=1,
+                candidates_token_count=1,
+                total_token_count=2,
+            ),
+            turn_complete=True,
+        )
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_root_uses_requested_native_workflow_structure(self) -> None:
+        self.assertIsInstance(root_agent, SequentialAgent)
+        self.assertEqual(root_agent.sub_agents[0], coordinator_agent)
+
+        parallel = root_agent.sub_agents[1]
+        self.assertIsInstance(parallel, ParallelAgent)
+        self.assertEqual(parallel.sub_agents, [knowledge_agent, diagnostic_agent])
+        self.assertIn(retrieve_knowledge, knowledge_agent.tools)
+
+        loop = root_agent.sub_agents[2]
+        self.assertIsInstance(loop, LoopAgent)
+        self.assertEqual(loop, resolution_validation_loop)
+        self.assertEqual(loop.sub_agents, [resolution_agent, validation_agent])
+        self.assertEqual(loop.max_iterations, 2)
+
+    def test_state_delta_clears_previous_results_and_sets_current_request(self) -> None:
+        state_delta = workflow_state_delta("VPN disconnects during meetings")
+
+        self.assertEqual(
+            state_delta[CURRENT_REQUEST_KEY],
+            "VPN disconnects during meetings",
+        )
+        for key in WORKFLOW_STATE_KEYS:
+            if key != CURRENT_REQUEST_KEY:
+                self.assertEqual(state_delta[key], "")
+
+    def test_approval_requires_exact_marker_and_a_resolution(self) -> None:
+        approved_state = {
+            VALIDATION_KEY: "APPROVED\nMeets the checks.",
+            RESOLUTION_KEY: "1. Reconnect to the VPN.",
+        }
+        self.assertTrue(is_resolution_approved(approved_state))
+        self.assertFalse(
+            is_resolution_approved(
+                {
+                    VALIDATION_KEY: "NOT APPROVED",
+                    RESOLUTION_KEY: "Unverified instructions",
+                }
+            )
+        )
+        self.assertFalse(
+            is_resolution_approved(
+                {VALIDATION_KEY: "APPROVED", RESOLUTION_KEY: " "}
+            )
+        )
+        self.assertEqual(validation_outcome("REJECTED\nNeeds evidence."), "REJECTED")
+        self.assertEqual(validation_outcome("unclear"), "UNKNOWN")
+
+    def test_instruction_providers_use_shared_workflow_state(self) -> None:
+        context = SimpleNamespace(
+            state={
+                CURRENT_REQUEST_KEY: "Outlook will not sync",
+                CLASSIFICATION_KEY: "Outlook synchronization",
+                KNOWLEDGE_KEY: "KB-028: Outbox guidance",
+                DIAGNOSTIC_KEY: "The reported symptom suggests a sync issue.",
+                RESOLUTION_KEY: "Check connection status and retry.",
+                VALIDATION_KEY: "REJECTED\nAdd an escalation criterion.",
+            }
+        )
+
+        self.assertIn("Outlook synchronization", knowledge_instructions(context))
+        self.assertIn("KB-028: Outbox guidance", resolution_instructions(context))
+        self.assertIn("REJECTED", resolution_instructions(context))
+        self.assertIn(
+            "Check connection status and retry.",
+            validation_instructions(context),
+        )
+
+    def test_approved_validation_marks_state_and_escalates_loop(self) -> None:
+        context = SimpleNamespace(
+            state={
+                VALIDATION_KEY: "APPROVED\nSafe and supported.",
+                RESOLUTION_KEY: "Follow KB-009 and reconnect.",
+            },
+            actions=SimpleNamespace(escalate=False),
+        )
+
+        stop_loop_when_approved(context)
+
+        self.assertEqual(context.state[APPROVED_KEY], "true")
+        self.assertTrue(context.actions.escalate)
+
+    def test_rejected_validation_does_not_escalate_or_show_proposal(self) -> None:
+        context = SimpleNamespace(
+            state={
+                APPROVED_KEY: "",
+                VALIDATION_KEY: "REJECTED\nThe steps lack evidence.",
+                RESOLUTION_KEY: "Unverified instructions.",
+            },
+            actions=SimpleNamespace(escalate=False),
+        )
+
+        stop_loop_when_approved(context)
+        response = provide_final_response(context)
+
+        self.assertFalse(context.actions.escalate)
+        self.assertEqual(response.parts[0].text, NOT_VALIDATED_RESPONSE)
+        self.assertNotIn("Unverified instructions", response.parts[0].text)
+
+    def test_final_response_returns_proposal_only_after_approval(self) -> None:
+        context = SimpleNamespace(
+            state={
+                APPROVED_KEY: "true",
+                VALIDATION_KEY: "APPROVED\nSafe and supported.",
+                RESOLUTION_KEY: "1. Follow KB-009 and reconnect.",
+                CLASSIFICATION_KEY: "VPN",
+                KNOWLEDGE_KEY: "KB-009",
+                DIAGNOSTIC_KEY: "Reported symptoms suggest a tunnel issue.",
+            }
+        )
+
+        response = provide_final_response(context)
+
+        self.assertEqual(
+            response.parts[0].text,
+            "1. Follow KB-009 and reconnect.",
+        )
+        self.assertEqual(len(response.parts), 1)
+
+    def test_mocked_runner_preserves_history_and_rejects_stale_results(self) -> None:
+        agents = [
+            coordinator_agent,
+            knowledge_agent,
+            diagnostic_agent,
+            resolution_agent,
+            validation_agent,
+        ]
+        scripted_responses = [
+            ["VPN", "Outlook"],
+            ["KB-009 applies.", "KB-028 applies."],
+            ["VPN tunnel symptoms.", "Outlook sync symptoms."],
+            [
+                "First approved steps with KB-009.",
+                "Unverified second-turn proposal A.",
+                "Unverified second-turn proposal B.",
+            ],
+            [
+                "APPROVED\nSafe and supported.",
+                "REJECTED\nMissing evidence.",
+                "REJECTED\nStill unsupported.",
+            ],
+        ]
+        original_models = [agent.model for agent in agents]
+        mock_models = [
+            ScriptedLlm(agent_role=role, responses=responses)
+            for role, responses in zip(
+                ["coordinator", "knowledge", "diagnostic", "resolution", "validation"],
+                scripted_responses,
+            )
+        ]
+
+        async def run_two_turns():
+            session_service = InMemorySessionService()
+            await session_service.create_session(
+                app_name="workflow_test",
+                user_id="test_user",
+                session_id="test_session",
+            )
+            runner = Runner(
+                agent=root_agent,
+                app_name="workflow_test",
+                session_service=session_service,
+            )
+            final_responses = []
+            validation_traces = []
+            user_requests = [
+                "VPN disconnects during meetings",
+                "Outlook is not synchronizing",
+            ]
+            for turn_index, user_input in enumerate(user_requests):
+                loop_iteration = 0
+                if turn_index:
+                    ScriptedLlm.parallel_barrier = None
+                message = types.Content(
+                    role="user",
+                    parts=[types.Part(text=user_input)],
+                )
+                async for event in runner.run_async(
+                    user_id="test_user",
+                    session_id="test_session",
+                    new_message=message,
+                    state_delta=workflow_state_delta(user_input),
+                ):
+                    trace, loop_iteration, _ = trace_agent_event(
+                        event,
+                        loop_iteration,
+                    )
+                    if trace and "Validation:" in trace:
+                        validation_traces.append(trace)
+                    if (
+                        event.author == root_agent.name
+                        and event.is_final_response()
+                        and event.content
+                    ):
+                        final_responses.append(
+                            "".join(
+                                part.text
+                                for part in event.content.parts
+                                if part.text
+                            )
+                        )
+
+            session = await session_service.get_session(
+                app_name="workflow_test",
+                user_id="test_user",
+                session_id="test_session",
+            )
+            if session is None:
+                raise AssertionError("The workflow session was not retained.")
+            return final_responses, validation_traces, session
+
+        try:
+            ScriptedLlm.parallel_barrier = asyncio.Barrier(2)
+            ScriptedLlm.parallel_arrivals = 0
+            for agent, mock_model in zip(agents, mock_models):
+                agent.model = mock_model
+            final_responses, validation_traces, session = asyncio.run(
+                run_two_turns()
+            )
+        finally:
+            ScriptedLlm.parallel_barrier = None
+            for agent, original_model in zip(agents, original_models):
+                agent.model = original_model
+
+        self.assertEqual(ScriptedLlm.parallel_arrivals, 2)
+        self.assertEqual(
+            validation_traces,
+            [
+                "[trace] Validation: APPROVED (iteration 1)",
+                "[trace] Validation: REJECTED (iteration 1)",
+                "[trace] Validation: REJECTED (iteration 2)",
+            ],
+        )
+        self.assertEqual(final_responses[0], "First approved steps with KB-009.")
+        self.assertEqual(final_responses[1], NOT_VALIDATED_RESPONSE)
+        self.assertEqual(
+            session.state[CURRENT_REQUEST_KEY],
+            "Outlook is not synchronizing",
+        )
+        self.assertEqual(session.state[APPROVED_KEY], "")
+        self.assertEqual(
+            session.state[RESOLUTION_KEY],
+            "Unverified second-turn proposal B.",
+        )
+        self.assertEqual(
+            len([event for event in session.events if event.author == "user"]),
+            2,
+        )
+        self.assertEqual(
+            len(
+                [
+                    event
+                    for event in session.events
+                    if event.author == root_agent.name
+                    and event.is_final_response()
+                ]
+            ),
+            2,
+        )
+        self.assertEqual(len(mock_models[3].responses), 0)
+        self.assertEqual(len(mock_models[4].responses), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,14 +4,21 @@ import sys
 import uuid
 
 import httpx
+from google.adk.events import Event
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import errors, types
 
 from agent import PROJECT_ROOT, root_agent
+from agents.workflow import validation_outcome, workflow_state_delta
 
 APP_NAME = "agentdesk_it_support"
 USER_ID = "local_user"
+TRACE_LABELS = {
+    "coordinator_agent": "Coordinator",
+    "knowledge_agent": "Knowledge",
+    "diagnostic_agent": "Diagnostic",
+}
 
 
 def report_api_error(error: errors.APIError) -> None:
@@ -28,6 +35,42 @@ def report_api_error(error: errors.APIError) -> None:
         message = f"The Gemini API returned an error (HTTP {error.code})."
 
     print(f"\n{message}\n")
+
+
+def trace_agent_event(
+    event: Event,
+    loop_iteration: int,
+) -> tuple[str | None, int, str]:
+    """Create one concise trace per response event and return its text."""
+    event_text = ""
+    if event.content and event.content.parts:
+        event_text = "".join(
+            part.text for part in event.content.parts if part.text
+        )
+    if not event.is_final_response() or not event_text:
+        return None, loop_iteration, event_text
+
+    if event.author == "resolution_agent":
+        loop_iteration += 1
+        return (
+            f"[trace] Resolution iteration {loop_iteration}",
+            loop_iteration,
+            event_text,
+        )
+    if event.author == "validation_agent":
+        outcome = validation_outcome(event_text)
+        return (
+            f"[trace] Validation: {outcome} (iteration {loop_iteration})",
+            loop_iteration,
+            event_text,
+        )
+    if event.author in TRACE_LABELS:
+        return (
+            f"[trace] {TRACE_LABELS[event.author]} complete",
+            loop_iteration,
+            event_text,
+        )
+    return None, loop_iteration, event_text
 
 
 async def chat() -> None:
@@ -82,19 +125,27 @@ async def chat() -> None:
 
         try:
             got_response = False
+            loop_iteration = 0
             async for event in runner.run_async(
                 user_id=USER_ID,
                 session_id=session_id,
                 new_message=message,
+                state_delta=workflow_state_delta(user_input),
             ):
-                if event.is_final_response():
-                    text = "".join(
-                        part.text
-                        for part in event.content.parts
-                        if part.text
-                    ) if event.content and event.content.parts else ""
-                    if text:
-                        print(f"\nAssistant: {text}")
+                trace_message, loop_iteration, event_text = trace_agent_event(
+                    event,
+                    loop_iteration,
+                )
+                if trace_message:
+                    print(trace_message)
+
+                for function_call in event.get_function_calls():
+                    if function_call.name == "retrieve_knowledge":
+                        print("[trace] Knowledge -> retrieve_knowledge")
+
+                if event.author == root_agent.name and event.is_final_response():
+                    if event_text:
+                        print(f"\nAssistant: {event_text}")
                         got_response = True
 
             if not got_response:
