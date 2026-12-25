@@ -39,7 +39,11 @@ jobs:
         run: >-
           python -m py_compile
           agent.py main.py rag.py ingest.py agents/__init__.py
-          agents/workflow.py tests/test_rag.py tests/test_workflow.py
+          agents/workflow.py database.py tools/__init__.py
+          tools/ticket_tools.py tools/diagnostic_tools.py
+          tools/ticket_conversation.py
+          tests/test_rag.py tests/test_workflow.py tests/test_database.py
+          tests/test_ticket_conversation.py
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v

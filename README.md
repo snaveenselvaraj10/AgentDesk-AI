@@ -1,4 +1,4 @@
-# AgentDesk AI — Phase 3: Agentic RAG Workflow
+# AgentDesk AI — Phase 4: Ticket Management and Simulated Diagnostics
 
 [![CI](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml)
 
@@ -17,11 +17,12 @@ data/it_support_kb.txt
     -> native ChromaDB PersistentClient (cosine distance, chroma_db/)
 
 Chat:
-Terminal -> ADK Runner -> SequentialAgent
-                            -> Coordinator
-                            -> ParallelAgent: Knowledge + Diagnostic
-                            -> LoopAgent (max 2): Resolution + Validation
-                            -> validated response -> terminal
+Terminal -> ticket intent/confirmation controller -> SQLite (ticket actions)
+         -> ADK Runner -> SequentialAgent
+                           -> Coordinator
+                           -> ParallelAgent: Knowledge + Diagnostic
+                           -> LoopAgent (max 2): Resolution + Validation
+                           -> validated response -> terminal
 
 Knowledge -> retrieve_knowledge function tool
           -> local ChromaDB + cached CPU embeddings
@@ -29,16 +30,17 @@ All LlmAgents -> Gemini Developer API
 ```
 
 Ingestion is run explicitly, not on application startup. `InMemorySessionService`
-preserves chat history within a conversation; each request clears the prior
-workflow output keys without replacing the session. `reset` starts a fresh
-session and `exit` quits. Retrieval does not call Gemini. A final response is
-shown only when the Validation agent approves a non-empty proposal; otherwise
-the assistant reports that it could not validate the proposed steps and
-recommends contacting the IT help desk.
+preserves chat history within a conversation, including controller-handled
+ticket turns; each support request clears the prior workflow output keys
+without replacing the session. `reset` starts a fresh session and `exit` quits.
+Retrieval and ticket-controller actions do not call Gemini. A final support
+response is shown only when the Validation agent approves a non-empty
+proposal; otherwise the assistant reports that it could not validate the
+proposed steps and recommends contacting the IT help desk.
 
-## Phase 3 workflow
+## Phase 3 and 4 workflows
 
-Five specialized LlmAgents share the current request and workflow results using
+The five Phase 3 LlmAgents share the current request and workflow results using
 ADK session state and `output_key`:
 
 1. **Coordinator** classifies the reported issue.
@@ -54,7 +56,65 @@ per model response with its loop iteration, such as `Validation: APPROVED
 (iteration 1)`. Contentless callback events do not create duplicate traces.
 The root workflow returns only the validated final proposal. If both validation
 attempts fail, the proposed steps are not displayed as an approved answer. No
-ticket, account, device, or network operation is performed.
+enterprise system is accessed. Ticket writes affect only the local simulation
+database and require explicit confirmation.
+
+### Tickets and simulated diagnostics
+
+Ticket records are stored in `data/tickets.db` using Python's built-in
+`sqlite3`. The schema stores a unique `TKT-` ID, summary, description, priority,
+status, and UTC creation/update timestamps. SQL values are parameterized.
+The generated `data/tickets.db` file is excluded by the existing `*.db`
+`.gitignore` rule.
+
+The terminal controller calls the read-only `get_ticket_status` and
+`list_tickets` functions directly for natural-language ticket queries. These
+requests bypass the workflow, RAG, diagnostics, and Gemini; the Coordinator
+does not receive ticket tools for unrelated requests.
+The Diagnostic agent has `check_vpn_status` and `check_service_status`; these
+return clearly labeled simulated results and never inspect a real device,
+network, or service. Their exact returned status and message are included once
+in the final response as simulated output, while the trace shows the tool call.
+Diagnostic findings are cleared between workflow requests. Ticket writes are
+intentionally not exposed to LLM agents.
+
+Ticket requests can be made in natural language. The terminal controller
+collects missing fields and keeps the pending action in the current ADK session:
+
+```text
+You: Create a ticket for my VPN issue
+Assistant: What details should go in the ticket description?
+You: VPN disconnects during video calls.
+Assistant: Ready to create a ticket ... Type YES, 'Yes, create it', or NO.
+You: Yes, create it
+Assistant: Created ticket TKT-<id> with status open and priority medium.
+```
+
+For updates, say for example `Update ticket TKT-<id>` and provide a status or
+priority when asked. For status, ask `What is the status of ticket TKT-<id>?`.
+Creation, updates, and closing require an explicit confirmation; `No` cancels
+without writing. The terminal clears the pending action from session state
+before executing an approved write, so repeating the confirmation cannot
+repeat the database operation. These ticket conversations bypass the LLM
+workflow and do not make Gemini requests.
+The session retains the last referenced ticket ID, so a follow-up such as
+`close this issue solved` can target that record; it still asks for explicit
+confirmation before marking it resolved. A confirmation phrase cannot be used
+as a missing ticket summary or description.
+
+Existing terminal shortcuts remain available:
+
+```text
+/ticket create
+/ticket status TKT-<32-hex-characters>
+/ticket list
+/ticket update TKT-<32-hex-characters>
+/ticket close TKT-<32-hex-characters>
+```
+
+Starting a slash-command shortcut cancels any pending natural-language ticket
+action. Slash-command create, update, and close operations also require typing
+`YES`.
 
 ## Knowledge base format
 
@@ -142,7 +202,7 @@ Run tests and basic checks from the project root:
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m py_compile agent.py main.py rag.py ingest.py agents\__init__.py agents\workflow.py tests\test_rag.py tests\test_workflow.py
+python -m py_compile agent.py main.py rag.py ingest.py agents\__init__.py agents\workflow.py database.py tools\__init__.py tools\ticket_tools.py tools\diagnostic_tools.py tools\ticket_conversation.py tests\test_rag.py tests\test_workflow.py tests\test_database.py tests\test_ticket_conversation.py
 python -m pip check
 ```
 
@@ -150,7 +210,8 @@ Local tests use temporary Chroma databases, mocked embeddings, and scripted
 ADK model responses. They do not call Gemini or download the embedding model.
 Workflow tests verify Knowledge and Diagnostic overlap, shared state,
 per-request state clearing, validation outcomes, early exit, and the two-pass
-limit.
+limit. Ticket tests use temporary SQLite files and verify confirmation gates,
+single execution, parameterized data, and simulated-only diagnostics.
 
 **Local model smoke check:** Ingestion stored all 50 articles as 50 chunks.
 An actual local query for an unexpected MFA approval returned `KB-039` as its
@@ -177,6 +238,8 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   knowledge and diagnostic runs, then up to two resolution/validation passes.
 - Gemini chat still requires a valid API key, network access, and available
   model quota. Retrieval alone makes no Gemini request.
+- Natural-language ticket intent recognition uses deterministic wording
+  patterns; use the `/ticket` shortcuts if a request is not recognized.
 
 ## Project files
 
@@ -184,7 +247,11 @@ documents. These checks used the CPU embedding model and did not call Gemini.
 - `agents/workflow.py`: five specialized LlmAgents, native ADK workflow
   composition, state handling, validation, and final-response gating.
 - `main.py`: terminal chat, session persistence, actual event traces, reset/
-  exit, and API error handling.
+  exit, natural-language ticket collection/confirmation, slash-command
+  shortcuts, and API error handling.
+- `database.py`: persistent SQLite ticket schema and validated CRUD operations.
+- `tools/ticket_tools.py`: structured ticket tools with write confirmation gates.
+- `tools/diagnostic_tools.py`: explicitly simulated VPN and service checks.
 - `ingest.py`: TextLoader parsing, article-aware chunking, and idempotent native
   Chroma ingestion.
 - `rag.py`: cached CPU embedding model and local Chroma similarity retrieval.
@@ -192,5 +259,12 @@ documents. These checks used the CPU embedding model and did not call Gemini.
 - `tests/test_rag.py`: local tests for ingestion and retrieval behavior.
 - `tests/test_workflow.py`: mocked workflow structure, state reset, approval,
   escalation, and final-response tests.
+- `tests/test_database.py`: SQLite CRUD, confirmation, duplicate-action, and
+  simulated diagnostic tests.
+- `tools/ticket_conversation.py`: session-backed natural-language ticket
+  collection, confirmation, status lookup, and exactly-once writes.
+- `tests/test_ticket_conversation.py`: temporary-database tests for natural
+  ticket creation, cancellation, updates, listing, status, last-ticket
+  references, and duplicate confirmation.
 - `requirements.txt`: Phase 1 dependencies, Phase 2 RAG dependencies, and
   compatible telemetry pins.

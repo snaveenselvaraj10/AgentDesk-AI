@@ -24,6 +24,7 @@ from agents.workflow import (
     VALIDATION_KEY,
     WORKFLOW_STATE_KEYS,
     coordinator_agent,
+    diagnostic_instructions,
     diagnostic_agent,
     is_resolution_approved,
     knowledge_agent,
@@ -38,8 +39,16 @@ from agents.workflow import (
     knowledge_instructions,
     resolution_instructions,
 )
-from main import trace_agent_event
+from main import (
+    diagnostic_result_text,
+    include_simulated_diagnostics,
+    trace_agent_event,
+)
 from rag import retrieve_knowledge
+from tools.diagnostic_tools import check_service_status, check_vpn_status
+from tools.ticket_tools import create_ticket as create_ticket_tool
+from tools.ticket_tools import get_ticket_status, list_tickets
+from tools.ticket_tools import update_ticket as update_ticket_tool
 
 
 class ScriptedLlm(BaseLlm):
@@ -82,11 +91,31 @@ class WorkflowTests(unittest.TestCase):
     def test_root_uses_requested_native_workflow_structure(self) -> None:
         self.assertIsInstance(root_agent, SequentialAgent)
         self.assertEqual(root_agent.sub_agents[0], coordinator_agent)
+        self.assertNotIn(get_ticket_status, coordinator_agent.tools)
+        self.assertNotIn(list_tickets, coordinator_agent.tools)
 
         parallel = root_agent.sub_agents[1]
         self.assertIsInstance(parallel, ParallelAgent)
         self.assertEqual(parallel.sub_agents, [knowledge_agent, diagnostic_agent])
         self.assertIn(retrieve_knowledge, knowledge_agent.tools)
+        self.assertIn(check_vpn_status, diagnostic_agent.tools)
+        self.assertIn(check_service_status, diagnostic_agent.tools)
+        self.assertEqual(diagnostic_agent.output_key, DIAGNOSTIC_KEY)
+        agent_tools = [
+            tool
+            for agent in (
+                coordinator_agent,
+                knowledge_agent,
+                diagnostic_agent,
+                resolution_agent,
+                validation_agent,
+            )
+            for tool in agent.tools
+        ]
+        self.assertNotIn(create_ticket_tool, agent_tools)
+        self.assertNotIn(update_ticket_tool, agent_tools)
+        self.assertNotIn(get_ticket_status, agent_tools)
+        self.assertNotIn(list_tickets, agent_tools)
 
         loop = root_agent.sub_agents[2]
         self.assertIsInstance(loop, LoopAgent)
@@ -143,8 +172,39 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("KB-028: Outbox guidance", resolution_instructions(context))
         self.assertIn("REJECTED", resolution_instructions(context))
         self.assertIn(
+            "include its exact status",
+            resolution_instructions(context),
+        )
+        self.assertIn(
+            "exact returned status and message",
+            diagnostic_instructions(context),
+        )
+        self.assertIn(
+            "reports that exact status",
+            validation_instructions(context),
+        )
+        self.assertIn(
             "Check connection status and retry.",
             validation_instructions(context),
+        )
+
+    def test_simulated_diagnostic_result_is_shown_from_tool_response(self) -> None:
+        result = check_vpn_status()
+
+        result_text = diagnostic_result_text("check_vpn_status", result)
+        self.assertIn("SIMULATED", result_text)
+        self.assertIn(f"status={result['status']}", result_text)
+        self.assertIn(result["message"], result_text)
+        final_text = include_simulated_diagnostics(
+            "Try reconnecting the VPN.",
+            [result_text, result_text],
+        )
+        self.assertIn("status=not_checked", final_text)
+        self.assertIn("not a real system check", final_text)
+        self.assertEqual(final_text.count("status=not_checked"), 1)
+        self.assertEqual(
+            include_simulated_diagnostics("Try reconnecting the VPN.", []),
+            "Try reconnecting the VPN.",
         )
 
     def test_approved_validation_marks_state_and_escalates_loop(self) -> None:
@@ -322,6 +382,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(
             session.state[RESOLUTION_KEY],
             "Unverified second-turn proposal B.",
+        )
+        self.assertEqual(
+            session.state[DIAGNOSTIC_KEY],
+            "Outlook sync symptoms.",
         )
         self.assertEqual(
             len([event for event in session.events if event.author == "user"]),
