@@ -1,5 +1,7 @@
 # AgentDesk AI — Phase 2: Agentic RAG
 
+[![CI](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml)
+
 A terminal-based IT support assistant using Google ADK and cloud Gemini
 inference, grounded in a persistent local knowledge base. Retrieval and
 embeddings run locally on CPU; no local language model, Ollama, or connection
