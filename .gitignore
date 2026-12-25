@@ -17,6 +17,9 @@ dist/
 chroma/
 chroma_db/
 vector_store/
+.model_cache/
+.cache/
+.torch/
 *.db
 *.sqlite
 *.sqlite3

@@ -1,0 +1,650 @@
+# AgentDesk AI fictional enterprise IT support knowledge base
+# All procedures are examples; they do not represent a real organization.
+
+KB ID: KB-001
+Category: Laptop hardware
+Title: Laptop does not power on
+Symptoms:
+- The laptop stays dark and shows no startup indicators.
+Resolution Steps:
+1. Connect the approved power adapter to a known working outlet.
+2. Leave it charging for 15 minutes, then hold the power button for 10 seconds and try once.
+Escalation Criteria:
+- Escalate if there is no power indicator, the adapter is damaged, or the device becomes unusually hot.
+
+---
+
+KB ID: KB-002
+Category: Laptop hardware
+Title: Laptop battery drains quickly
+Symptoms:
+- Battery life is much shorter than usual or the charge percentage drops suddenly.
+Resolution Steps:
+1. Disconnect unused peripherals and close resource-heavy applications.
+2. Check Windows battery usage and install pending approved operating-system updates while plugged in.
+Escalation Criteria:
+- Escalate if the battery is swollen, unusually hot, or shuts down while showing charge.
+
+---
+
+KB ID: KB-003
+Category: Laptop hardware
+Title: Laptop is overheating
+Symptoms:
+- The case is hot, fans are loud, or performance slows during ordinary work.
+Resolution Steps:
+1. Place the laptop on a hard, unobstructed surface and close unused applications.
+2. Restart after saving work and check whether vents are blocked by dust or objects.
+Escalation Criteria:
+- Stop using and escalate if there is a burning smell, repeated thermal shutdown, or a hot/swollen battery.
+
+---
+
+KB ID: KB-004
+Category: Laptop hardware
+Title: Built-in keyboard has unresponsive keys
+Symptoms:
+- One or more keys fail, repeat, or produce unexpected characters.
+Resolution Steps:
+1. Restart and test in a different application to rule out an application-specific issue.
+2. Check keyboard layout settings and disconnect any external keyboard before retesting.
+Escalation Criteria:
+- Escalate if keys remain unresponsive after restart or there is liquid or physical damage.
+
+---
+
+KB ID: KB-005
+Category: Laptop hardware
+Title: Laptop camera is unavailable
+Symptoms:
+- Video applications show a blank camera preview or report that no camera is found.
+Resolution Steps:
+1. Check the physical camera shutter or privacy switch.
+2. Close other video applications, then review Windows camera privacy permissions for the affected app.
+Escalation Criteria:
+- Escalate if the camera is absent from Device Manager or permissions are managed and cannot be changed.
+
+---
+
+KB ID: KB-006
+Category: Laptop hardware
+Title: External monitor is not detected
+Symptoms:
+- A connected monitor displays no signal or does not appear in display settings.
+Resolution Steps:
+1. Confirm the monitor is powered on and the selected input matches its cable.
+2. Reseat the cable, try an approved alternate port, then press Windows+P and choose Extend.
+Escalation Criteria:
+- Escalate if multiple approved cables and displays fail or the laptop port is damaged.
+
+---
+
+KB ID: KB-007
+Category: VPN
+Title: VPN client cannot connect
+Symptoms:
+- The VPN remains on Connecting or returns a generic connection failure.
+Resolution Steps:
+1. Confirm ordinary internet access works and set the device date and time automatically.
+2. Restart the approved VPN client and retry once using the configured work profile.
+Escalation Criteria:
+- Escalate if the profile is missing, the client reports an organization-side error, or one retry fails.
+
+---
+
+KB ID: KB-008
+Category: VPN
+Title: VPN connection repeatedly disconnects
+Symptoms:
+- A connected VPN drops several times during a work session.
+Resolution Steps:
+1. Check whether the local Wi-Fi or wired connection is also dropping.
+2. Move closer to the access point or use a stable wired connection, then reconnect to VPN.
+Escalation Criteria:
+- Escalate if the local network is stable but VPN disconnects continue across two attempts.
+
+---
+
+KB ID: KB-009
+Category: VPN
+Title: VPN connects but internal resources do not open
+Symptoms:
+- VPN reports Connected but a work-only site or share cannot be reached.
+Resolution Steps:
+1. Confirm the resource requires VPN and retry after reconnecting.
+2. Test another documented internal resource to determine whether the issue is broad or resource-specific.
+Escalation Criteria:
+- Escalate with the resource name and approximate failure time if internal access still fails; do not share passwords.
+
+---
+
+KB ID: KB-010
+Category: VPN
+Title: VPN reports an expired profile
+Symptoms:
+- The VPN client says its profile or configuration has expired.
+Resolution Steps:
+1. Confirm the computer date and time are correct.
+2. Do not download profiles from untrusted sources; ask the service desk for the approved renewal process.
+Escalation Criteria:
+- Escalate to the authorized VPN administrator for profile renewal.
+
+---
+
+KB ID: KB-011
+Category: VPN
+Title: VPN sign-in asks for repeated verification
+Symptoms:
+- The client repeatedly prompts for a verification step and never finishes sign-in.
+Resolution Steps:
+1. Check that the device has internet access and that its date and time are correct.
+2. Cancel the loop, restart the client, and complete one fresh sign-in using the official prompt.
+Escalation Criteria:
+- Escalate if verification prompts continue or appear unexpectedly; never provide an OTP to support staff.
+
+---
+
+KB ID: KB-012
+Category: VPN
+Title: VPN client is missing after an update
+Symptoms:
+- The approved VPN application no longer appears or fails to start after Windows updates.
+Resolution Steps:
+1. Restart the computer and check the approved application list.
+2. Do not install a VPN client from a public download site; request the managed installation package.
+Escalation Criteria:
+- Escalate to endpoint support if the client remains absent or installation requires administrator rights.
+
+---
+
+KB ID: KB-013
+Category: VPN
+Title: VPN reports a certificate warning
+Symptoms:
+- A certificate or server identity warning appears during VPN connection.
+Resolution Steps:
+1. Stop before accepting or bypassing the warning.
+2. Verify system date and time, then capture the warning text without exposing personal credentials.
+Escalation Criteria:
+- Escalate immediately to the service desk; do not bypass certificate validation.
+
+---
+
+KB ID: KB-014
+Category: Windows
+Title: Windows update is stuck
+Symptoms:
+- An update remains at one percentage for an extended period or repeatedly fails.
+Resolution Steps:
+1. Keep the device plugged in and connected to a stable network; allow the update time to finish.
+2. If Windows returns to the desktop, restart once and use Settings to check update status.
+Escalation Criteria:
+- Escalate if the device loops at startup, shows a recovery screen, or the same update fails repeatedly.
+
+---
+
+KB ID: KB-015
+Category: Windows
+Title: Windows sign-in profile loads temporarily
+Symptoms:
+- Windows displays a temporary-profile message or the desktop looks new.
+Resolution Steps:
+1. Save any open work and restart the computer once.
+2. Do not delete profile folders or edit the registry; note the exact message and time.
+Escalation Criteria:
+- Escalate if the temporary profile returns or local files appear missing.
+
+---
+
+KB ID: KB-016
+Category: Windows
+Title: Windows search is not returning results
+Symptoms:
+- Start menu or taskbar search returns no expected applications or files.
+Resolution Steps:
+1. Restart Windows Explorer or reboot the device after saving work.
+2. Check that search is scoped to the expected location and try a known application name.
+Escalation Criteria:
+- Escalate if search remains broken after restart or indexing reports an administrator-controlled error.
+
+---
+
+KB ID: KB-017
+Category: Windows
+Title: Windows audio output is silent
+Symptoms:
+- No sound plays through the selected speaker or headset.
+Resolution Steps:
+1. Check mute, volume, and the selected output device in Windows sound settings.
+2. Disconnect and reconnect the headset, then test with a second approved application.
+Escalation Criteria:
+- Escalate if no output device is detected or audio fails across applications after restart.
+
+---
+
+KB ID: KB-018
+Category: Windows
+Title: Windows clock is incorrect
+Symptoms:
+- The displayed time or time zone is wrong and sign-in or certificates may fail.
+Resolution Steps:
+1. Open Date & time settings and enable automatic time and time zone if available.
+2. Select Sync now, then restart the affected work application.
+Escalation Criteria:
+- Escalate if settings are managed and remain incorrect or the clock resets after every restart.
+
+---
+
+KB ID: KB-019
+Category: Windows
+Title: Disk space is low
+Symptoms:
+- Windows warns that storage is nearly full or updates cannot complete.
+Resolution Steps:
+1. Review Storage settings to identify large temporary files and recycle-bin contents.
+2. Remove only files you recognize and are allowed to delete; move work files only to approved storage.
+Escalation Criteria:
+- Escalate if system storage remains critically low or cleanup would require deleting managed files.
+
+---
+
+KB ID: KB-020
+Category: Windows
+Title: Windows application is frozen
+Symptoms:
+- An application stops responding while Windows remains usable.
+Resolution Steps:
+1. Wait briefly, then use Task Manager to close only the unresponsive application.
+2. Reopen it and check for a managed update; save work frequently if the issue repeats.
+Escalation Criteria:
+- Escalate if the whole computer freezes, unsaved work is repeatedly lost, or multiple apps are affected.
+
+---
+
+KB ID: KB-021
+Category: Windows
+Title: Windows blue screen or unexpected restart
+Symptoms:
+- The computer restarts unexpectedly or displays a stop-code screen.
+Resolution Steps:
+1. Record the displayed stop code and approximate time if safe to do so.
+2. After restart, save work and note any recently installed approved software or updates.
+Escalation Criteria:
+- Escalate after any repeated blue screen or if Windows cannot start normally.
+
+---
+
+KB ID: KB-022
+Category: Outlook
+Title: Outlook is not synchronizing new mail
+Symptoms:
+- The inbox does not show recent mail while other network services may work.
+Resolution Steps:
+1. Confirm Outlook is not in Work Offline mode and check its connection status.
+2. Restart Outlook and compare with the approved web-mail experience, if available.
+Escalation Criteria:
+- Escalate if web mail also fails or Outlook remains disconnected after restart.
+
+---
+
+KB ID: KB-023
+Category: Outlook
+Title: Outlook search misses recent messages
+Symptoms:
+- Search finds old messages but not recent mail or returns incomplete results.
+Resolution Steps:
+1. Confirm the correct mailbox and folder are selected and clear any search filters.
+2. Restart Outlook and allow indexing to finish while the computer is powered on.
+Escalation Criteria:
+- Escalate if multiple folders remain incomplete or indexing reports a managed error.
+
+---
+
+KB ID: KB-024
+Category: Outlook
+Title: Outlook keeps asking for sign-in
+Symptoms:
+- Outlook repeatedly displays a sign-in prompt or returns to the same authentication screen.
+Resolution Steps:
+1. Verify the computer clock and network connection, then restart Outlook.
+2. Use only the organization-approved sign-in window; do not send credentials to anyone.
+Escalation Criteria:
+- Escalate if prompts continue or appear unexpectedly in other applications too.
+
+---
+
+KB ID: KB-025
+Category: Outlook
+Title: Outlook attachment will not open
+Symptoms:
+- An attachment fails to download, preview, or open in its associated application.
+Resolution Steps:
+1. Confirm the message finished syncing and retry the download from the approved mail client.
+2. Save the file to an approved location and use an approved application; do not enable macros unexpectedly.
+Escalation Criteria:
+- Escalate if the attachment is blocked by policy or appears suspicious; do not bypass security warnings.
+
+---
+
+KB ID: KB-026
+Category: Outlook
+Title: Outlook calendar invitation is missing
+Symptoms:
+- An expected meeting does not appear or its response status seems incorrect.
+Resolution Steps:
+1. Search the mailbox for the meeting title and check the correct calendar and date range.
+2. Restart Outlook and compare the calendar in the approved web client if available.
+Escalation Criteria:
+- Escalate if the invitation is absent from all approved clients or shared-calendar permissions look wrong.
+
+---
+
+KB ID: KB-027
+Category: Outlook
+Title: Outlook reports mailbox storage warning
+Symptoms:
+- Outlook warns that the mailbox is near its storage limit or sending is restricted.
+Resolution Steps:
+1. Review mailbox storage guidance in the approved client.
+2. Archive or delete only messages permitted by retention policy; do not remove records to evade retention.
+Escalation Criteria:
+- Escalate if storage limits block business mail or retention requirements are unclear.
+
+---
+
+KB ID: KB-028
+Category: Outlook
+Title: Outlook messages remain in Outbox
+Symptoms:
+- Messages remain queued and recipients do not receive them.
+Resolution Steps:
+1. Confirm internet access and turn off Work Offline if enabled.
+2. Retry a small test message after reconnecting; inspect whether a large attachment is blocking the queue.
+Escalation Criteria:
+- Escalate if messages remain queued after reconnecting or the issue affects multiple senders.
+
+---
+
+KB ID: KB-029
+Category: Network connectivity
+Title: Wi-Fi network is unavailable
+Symptoms:
+- The expected wireless network is absent or the computer cannot connect.
+Resolution Steps:
+1. Confirm Wi-Fi is enabled and Airplane mode is off.
+2. Restart the wireless adapter or computer, then reconnect using the approved network profile.
+Escalation Criteria:
+- Escalate if the network is missing on multiple devices or repeated connection attempts fail.
+
+---
+
+KB ID: KB-030
+Category: Network connectivity
+Title: Internet access is slow
+Symptoms:
+- Web pages and cloud applications load slowly on one or more devices.
+Resolution Steps:
+1. Compare a second approved website and check whether other nearby devices have the same issue.
+2. Move closer to the access point or use approved wired connectivity; pause large downloads.
+Escalation Criteria:
+- Escalate if several devices are affected or performance remains poor on a stable connection.
+
+---
+
+KB ID: KB-031
+Category: Network connectivity
+Title: DNS lookup fails for a work resource
+Symptoms:
+- A hostname cannot be found although other internet destinations work.
+Resolution Steps:
+1. Confirm the hostname is typed correctly and whether it requires VPN.
+2. Reconnect to the approved network and retry after a minute; do not change managed DNS settings.
+Escalation Criteria:
+- Escalate with the resource hostname and whether VPN is connected if the lookup still fails.
+
+---
+
+KB ID: KB-032
+Category: Network connectivity
+Title: Wired network has no connection
+Symptoms:
+- Ethernet reports disconnected or has no internet access.
+Resolution Steps:
+1. Reseat the cable at both ends and check for a link light if present.
+2. Try a known-good approved cable or desk port, then restart the adapter.
+Escalation Criteria:
+- Escalate if the link remains down or multiple nearby ports fail.
+
+---
+
+KB ID: KB-033
+Category: Network connectivity
+Title: Video calls have choppy audio or video
+Symptoms:
+- Calls freeze, lag, or sound distorted while other work continues.
+Resolution Steps:
+1. Close unnecessary bandwidth-heavy applications and confirm the headset and camera selected in the call.
+2. Move closer to Wi-Fi or connect through an approved wired port, then rejoin the call.
+Escalation Criteria:
+- Escalate if several users share the problem or call quality remains poor on a stable network.
+
+---
+
+KB ID: KB-034
+Category: Network connectivity
+Title: Captive network page blocks access
+Symptoms:
+- A network requires a browser sign-in page before normal access is available.
+Resolution Steps:
+1. Confirm the network is an approved guest or work network.
+2. Open a browser and follow only the expected organization-approved connection flow.
+Escalation Criteria:
+- Escalate if the page requests unusual credentials, payment, or security exceptions.
+
+---
+
+KB ID: KB-035
+Category: Network connectivity
+Title: A single website is unreachable
+Symptoms:
+- One site fails while other approved internet services work.
+Resolution Steps:
+1. Check the address and retry in a private browser window or another approved browser.
+2. Determine whether the site requires VPN and note the error text and time.
+Escalation Criteria:
+- Escalate if the address is correct and the site remains unavailable across browsers or users.
+
+---
+
+KB ID: KB-036
+Category: Passwords and MFA
+Title: User forgot their account password
+Symptoms:
+- The user cannot sign in because they do not remember the current password.
+Resolution Steps:
+1. Use only the organization-approved self-service password reset page.
+2. Follow its identity-verification steps privately; create a unique password without sharing it.
+Escalation Criteria:
+- Escalate through the approved identity-support channel if self-service is unavailable or identity verification fails.
+
+---
+
+KB ID: KB-037
+Category: Passwords and MFA
+Title: Account is locked after failed sign-ins
+Symptoms:
+- A sign-in message says the account is locked or temporarily blocked.
+Resolution Steps:
+1. Stop repeated attempts and check that the correct account identifier and keyboard layout are used.
+2. Wait for any stated lockout period, then use the official reset flow if available.
+Escalation Criteria:
+- Escalate if lockout continues or activity may be unauthorized; never request or relay a password.
+
+---
+
+KB ID: KB-038
+Category: Passwords and MFA
+Title: MFA prompt does not arrive
+Symptoms:
+- The expected verification notification is delayed or absent.
+Resolution Steps:
+1. Check the registered device has power, network access, and automatic date/time enabled.
+2. Use only another verification option already offered by the official sign-in flow.
+Escalation Criteria:
+- Escalate through identity support if no registered method works; never ask for an OTP or recovery code.
+
+---
+
+KB ID: KB-039
+Category: Passwords and MFA
+Title: Unexpected MFA approval request
+Symptoms:
+- A verification prompt arrives when the user is not signing in.
+Resolution Steps:
+1. Deny the request and do not share any code.
+2. Use the official account-security page to review recent sign-in activity if available.
+Escalation Criteria:
+- Report the unexpected prompt immediately through the approved security or service-desk channel.
+
+---
+
+KB ID: KB-040
+Category: Passwords and MFA
+Title: New phone is not registered for MFA
+Symptoms:
+- The user changed devices and can no longer approve sign-ins using the old method.
+Resolution Steps:
+1. Use a recovery method already configured on the account, if available.
+2. Follow the documented identity-verification process to register a replacement device.
+Escalation Criteria:
+- Escalate to authorized identity support if no recovery method is available; do not bypass MFA.
+
+---
+
+KB ID: KB-041
+Category: Software installation
+Title: Approved application is missing
+Symptoms:
+- A work application is not present in the managed application catalog or Start menu.
+Resolution Steps:
+1. Restart Windows and refresh the approved company software catalog.
+2. Search the catalog for the application and request installation through its listed workflow.
+Escalation Criteria:
+- Escalate if the catalog is unavailable or the application is not listed; do not use unapproved installers.
+
+---
+
+KB ID: KB-042
+Category: Software installation
+Title: Managed application installation is pending
+Symptoms:
+- The software catalog shows an installation as queued or pending for a long time.
+Resolution Steps:
+1. Confirm the device is online, plugged in, and has sufficient free storage.
+2. Restart once and refresh the catalog; avoid repeatedly starting duplicate installs.
+Escalation Criteria:
+- Escalate if the status remains pending after reconnecting or requests administrator credentials.
+
+---
+
+KB ID: KB-043
+Category: Software installation
+Title: Application update fails
+Symptoms:
+- An approved application reports that its update could not be installed.
+Resolution Steps:
+1. Close the application and confirm Windows has enough free space and network access.
+2. Retry using the managed software catalog or the application's approved update prompt.
+Escalation Criteria:
+- Escalate if the update fails again or the application is needed for an urgent business task.
+
+---
+
+KB ID: KB-044
+Category: Software installation
+Title: Application requires administrator permission
+Symptoms:
+- Installation or first launch asks for an administrator password or elevation.
+Resolution Steps:
+1. Cancel the prompt if the request was unexpected.
+2. Check the managed software catalog for the approved package and request it there.
+Escalation Criteria:
+- Escalate to endpoint support for authorized installation; never share admin credentials.
+
+---
+
+KB ID: KB-045
+Category: Software installation
+Title: Browser blocks a downloaded installer
+Symptoms:
+- A browser or security tool warns that an installer is untrusted or unsafe.
+Resolution Steps:
+1. Do not bypass the warning or run the file.
+2. Verify whether the application is available from the managed catalog and report the warning details.
+Escalation Criteria:
+- Escalate to security or endpoint support if the file came from an unexpected source or remains blocked.
+
+---
+
+KB ID: KB-046
+Category: GitHub access
+Title: GitHub organization invitation is missing
+Symptoms:
+- A user expected an organization invitation but cannot find it in email or GitHub.
+Resolution Steps:
+1. Check the account and email address associated with the expected invitation.
+2. Search the mailbox for an invitation notice and check GitHub notifications while signed in to the correct account.
+Escalation Criteria:
+- Escalate to the authorized organization administrator to verify or resend access; do not request credentials.
+
+---
+
+KB ID: KB-047
+Category: GitHub access
+Title: GitHub repository returns access denied
+Symptoms:
+- A repository page reports 404 or permission denied for a signed-in user.
+Resolution Steps:
+1. Confirm the repository address and active GitHub account.
+2. Check whether organization access requires an approved membership or SSO authorization.
+Escalation Criteria:
+- Escalate to the repository owner or organization administrator to review access; never bypass access controls.
+
+---
+
+KB ID: KB-048
+Category: GitHub access
+Title: GitHub SSO authorization is required
+Symptoms:
+- GitHub displays an organization SSO authorization requirement for a resource.
+Resolution Steps:
+1. Follow the official GitHub organization SSO prompt using the user's own approved account.
+2. Retry the resource after authorization; do not create tokens to avoid organization controls.
+Escalation Criteria:
+- Escalate to the organization administrator if the SSO option is missing or authorization is denied.
+
+---
+
+KB ID: KB-049
+Category: Incident escalation
+Title: Suspected phishing message or credential exposure
+Symptoms:
+- A message requests sign-in details, an OTP, payment, or an unexpected file download.
+Resolution Steps:
+1. Do not reply, open attachments, follow links, or share verification codes.
+2. Use the approved report-phishing action or security reporting channel and preserve the message.
+Escalation Criteria:
+- Escalate immediately to the security team if a link was opened or credentials may have been entered.
+
+---
+
+KB ID: KB-050
+Category: Incident escalation
+Title: Widespread outage or urgent service interruption
+Symptoms:
+- Multiple users or essential work functions are affected by the same technology problem.
+Resolution Steps:
+1. Record affected service, approximate start time, scope, and safe-to-share error text.
+2. Check the approved service-status notice and report the incident through the official help-desk channel.
+Escalation Criteria:
+- Escalate as a high-impact incident when multiple users, safety, or essential business operations are affected.
