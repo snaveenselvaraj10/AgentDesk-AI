@@ -1,8 +1,11 @@
 import asyncio
 import unittest
 from collections.abc import AsyncGenerator
+from contextlib import redirect_stdout
+from io import StringIO
 from types import SimpleNamespace
 from typing import ClassVar
+from unittest.mock import patch
 
 from google.adk.agents import LlmAgent, LoopAgent, ParallelAgent, SequentialAgent
 from google.adk.models.base_llm import BaseLlm
@@ -19,8 +22,10 @@ from agents.workflow import (
     CURRENT_REQUEST_KEY,
     DIAGNOSTIC_KEY,
     KNOWLEDGE_KEY,
+    MODEL,
     NO_KB_EVIDENCE_RESPONSE,
     NOT_VALIDATED_RESPONSE,
+    RETRIEVED_KNOWLEDGE_KEY,
     RESOLUTION_KEY,
     SESSION_MEMORY_KEY,
     VALIDATION_KEY,
@@ -37,6 +42,7 @@ from agents.workflow import (
     validation_instructions,
     validation_outcome,
     router_instructions,
+    retrieve_knowledge_before_agent,
     validation_agent,
     workflow_state_delta,
     knowledge_instructions,
@@ -45,6 +51,8 @@ from agents.workflow import (
 from main import (
     diagnostic_result_text,
     include_simulated_diagnostics,
+    log_exception_for_debug,
+    report_api_error,
     trace_agent_event,
 )
 from rag import retrieve_knowledge
@@ -138,6 +146,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIsInstance(parallel, ParallelAgent)
         self.assertEqual(parallel.sub_agents, [knowledge_agent, diagnostic_agent])
         self.assertIn(retrieve_knowledge, knowledge_agent.tools)
+        self.assertIs(
+            knowledge_agent.before_agent_callback,
+            retrieve_knowledge_before_agent,
+        )
         self.assertIn(check_vpn_status, diagnostic_agent.tools)
         self.assertIn(check_service_status, diagnostic_agent.tools)
         self.assertEqual(diagnostic_agent.output_key, DIAGNOSTIC_KEY)
@@ -162,6 +174,72 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(loop, resolution_validation_loop)
         self.assertEqual(loop.sub_agents, [resolution_agent, validation_agent])
         self.assertEqual(loop.max_iterations, 2)
+
+    def test_gemini_sdk_retry_is_bounded_to_429_and_503(self) -> None:
+        retry_options = MODEL.retry_options
+        self.assertIsNotNone(retry_options)
+        self.assertEqual(retry_options.attempts, 2)
+        self.assertEqual(retry_options.http_status_codes, [429, 503])
+        self.assertEqual(retry_options.initial_delay, 0.5)
+        self.assertEqual(retry_options.max_delay, 1.0)
+        self.assertTrue(
+            all(
+                agent.model is MODEL
+                for agent in (
+                    coordinator_agent,
+                    knowledge_agent,
+                    diagnostic_agent,
+                    resolution_agent,
+                    validation_agent,
+                    root_agent,
+                )
+            )
+        )
+
+    def test_knowledge_agent_retrieves_for_each_workflow_request(self) -> None:
+        query = "How do I install approved software?"
+        retrieval = {
+            "query": query,
+            "results": [{"metadata": {"kb_id": "KB-041"}, "distance": 0.4}],
+            "error": None,
+        }
+        context = SimpleNamespace(
+            state={CURRENT_REQUEST_KEY: query},
+        )
+
+        with patch(
+            "agents.workflow.retrieve_knowledge",
+            return_value=retrieval,
+        ) as retrieve:
+            retrieve_knowledge_before_agent(context)
+
+        retrieve.assert_called_once_with(query)
+        self.assertEqual(context.state[RETRIEVED_KNOWLEDGE_KEY], retrieval)
+        self.assertIn(
+            "Local retrieval results",
+            knowledge_instructions(context),
+        )
+
+    def test_terminal_api_errors_are_concise_and_debug_logs_keep_details(self) -> None:
+        for code, message in (
+            (429, "quota or rate limit"),
+            (503, "temporarily unavailable"),
+        ):
+            output = StringIO()
+            with redirect_stdout(output):
+                report_api_error(SimpleNamespace(code=code))
+            self.assertIn(message, output.getvalue())
+            self.assertNotIn("Traceback", output.getvalue())
+
+        with patch("main.logger.debug") as debug_log:
+            try:
+                raise RuntimeError("full diagnostic detail")
+            except RuntimeError:
+                log_exception_for_debug("Gemini request failed.")
+        debug_log.assert_called_once_with(
+            "Gemini request failed.",
+            exc_info=True,
+        )
 
     def test_router_delegates_and_returns_only_validated_workflow_output(self) -> None:
         workflow_agents = [
@@ -228,7 +306,12 @@ class WorkflowTests(unittest.TestCase):
             for agent, mock_model in zip(workflow_agents, mocked_models):
                 agent.model = mock_model
             ScriptedLlm.parallel_barrier = asyncio.Barrier(2)
-            result = asyncio.run(run_router())
+            with patch(
+                "agents.workflow.retrieve_knowledge",
+                return_value={"query": "", "results": [], "error": None},
+            ) as retrieve:
+                result = asyncio.run(run_router())
+            retrieve.assert_called_once_with("VPN disconnects during meetings.")
         finally:
             ScriptedLlm.parallel_barrier = None
             root_agent.model = original_router_model
@@ -572,9 +655,14 @@ class WorkflowTests(unittest.TestCase):
             ScriptedLlm.parallel_arrivals = 0
             for agent, mock_model in zip(agents, mock_models):
                 agent.model = mock_model
-            final_responses, validation_traces, session = asyncio.run(
-                run_two_turns()
-            )
+            with patch(
+                "agents.workflow.retrieve_knowledge",
+                return_value={"query": "", "results": [], "error": None},
+            ) as retrieve:
+                final_responses, validation_traces, session = asyncio.run(
+                    run_two_turns()
+                )
+            self.assertEqual(retrieve.call_count, 2)
         finally:
             ScriptedLlm.parallel_barrier = None
             for agent, original_model in zip(agents, original_models):

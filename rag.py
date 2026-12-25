@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,6 +17,16 @@ COLLECTION_NAME = "it_support_kb"
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 MODEL_CACHE_PATH = PROJECT_ROOT / ".model_cache"
 EMBEDDING_BATCH_SIZE = 8
+# Local relevant samples scored at or below 0.64; unrelated samples exceeded 0.72.
+MAX_COSINE_DISTANCE = 0.65
+_INSTALLATION_QUERY_PATTERN = re.compile(
+    r"\b(?:install\w*|software\s+catalog|managed\s+(?:software|application)"
+    r"\s+catalog|app(?:lication)?\s+catalog)\b",
+    re.IGNORECASE,
+)
+_INSTALLATION_QUERY_EXPANSION = (
+    "approved application managed software catalog installation"
+)
 
 os.environ.setdefault("HF_HOME", str(MODEL_CACHE_PATH))
 os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(MODEL_CACHE_PATH))
@@ -75,8 +86,11 @@ def retrieve_knowledge(query: str, top_k: int = 3) -> dict[str, Any]:
             }
 
         embeddings = get_embedding_model()
+        search_query = query.strip()
+        if _INSTALLATION_QUERY_PATTERN.search(search_query):
+            search_query = f"{search_query} {_INSTALLATION_QUERY_EXPANSION}"
         query_embedding = embeddings.encode(
-            query.strip(),
+            search_query,
             batch_size=EMBEDDING_BATCH_SIZE,
             show_progress_bar=False,
             normalize_embeddings=True,
@@ -98,5 +112,6 @@ def retrieve_knowledge(query: str, top_k: int = 3) -> dict[str, Any]:
                 "distance": distance,
             }
             for content, metadata, distance in zip(documents, metadatas, distances)
+            if distance <= MAX_COSINE_DISTANCE
         ]
     return {"query": query, "results": results, "error": None}

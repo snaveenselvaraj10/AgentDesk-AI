@@ -13,7 +13,10 @@ _CATEGORY_PATTERNS = (
     (re.compile(r"\boutlook\b", re.I), "Outlook support"),
     (re.compile(r"\b(?:network|wifi|wi-fi|internet|connectivity)\b", re.I), "Network connectivity support"),
     (re.compile(r"\b(?:password|mfa|multi.factor|otp)\b", re.I), "Password and MFA support"),
-    (re.compile(r"\b(?:install|installation|software)\b", re.I), "Software installation support"),
+    (
+        re.compile(r"\b(?:install\w*|software|application|app)\b", re.I),
+        "Software installation support",
+    ),
     (re.compile(r"\b(?:github|repository|repo)\b", re.I), "GitHub access support"),
     (re.compile(r"\b(?:incident|escalat)\w*\b", re.I), "IT incident escalation support"),
 )
@@ -30,8 +33,10 @@ _DIAGNOSTIC_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _KNOWLEDGE_PATTERN = re.compile(
-    r"\b(?:policy|procedure|documented|instructions|how do i|"
-    r"what are|where can i|which steps|knowledge base)\b",
+    r"\b(?:policy|procedure|documented|instructions|how do i|how to|"
+    r"how can i|what are|where can i|where do i|which steps|"
+    r"knowledge base|install\w*|software catalog|managed software|"
+    r"application catalog|app catalog)\b",
     re.IGNORECASE,
 )
 _GREETING_PATTERN = re.compile(

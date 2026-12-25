@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import shlex
 import sqlite3
@@ -26,6 +27,7 @@ from agents.routing import (
 from agents.workflow import (
     SESSION_EVENT_AUTHOR,
     SESSION_MEMORY_KEY,
+    WORKFLOW_STATE_KEYS,
     validation_outcome,
     workflow_state_delta,
 )
@@ -45,6 +47,7 @@ from tools.ticket_conversation import (
 
 APP_NAME = "agentdesk_it_support"
 USER_ID = "local_user"
+logger = logging.getLogger("agentdesk")
 TRACE_LABELS = {
     "coordinator_agent": "Coordinator",
     "knowledge_agent": "Knowledge",
@@ -61,6 +64,27 @@ TICKET_COMMAND_HELP = (
 )
 
 
+def configure_debug_logging() -> None:
+    if os.getenv("AGENTDESK_DEBUG", "").strip().lower() not in {
+        "1",
+        "true",
+        "yes",
+    }:
+        return
+    logger.setLevel(logging.DEBUG)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(message)s")
+        )
+        logger.addHandler(handler)
+    logger.propagate = False
+
+
+def log_exception_for_debug(message: str) -> None:
+    logger.debug(message, exc_info=True)
+
+
 def report_api_error(error: errors.APIError) -> None:
     if error.code in (401, 403):
         message = "Authentication failed. Check that GOOGLE_API_KEY is valid."
@@ -75,6 +99,41 @@ def report_api_error(error: errors.APIError) -> None:
         message = f"The Gemini API returned an error (HTTP {error.code})."
 
     print(f"\n{message}\n")
+
+
+async def clear_failed_workflow_state(
+    session_service: InMemorySessionService,
+    session_id: str,
+) -> None:
+    session = await session_service.get_session(
+        app_name=APP_NAME,
+        user_id=USER_ID,
+        session_id=session_id,
+    )
+    if session is None:
+        raise RuntimeError(f"Conversation session {session_id} was not found.")
+    await session_service.append_event(
+        session,
+        Event(
+            id=str(uuid.uuid4()),
+            invocation_id=str(uuid.uuid4()),
+            author=SESSION_EVENT_AUTHOR,
+            content=types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        text=(
+                            "The previous request did not complete. Do not "
+                            "reuse its partial findings."
+                        )
+                    )
+                ],
+            ),
+            actions=EventActions(
+                state_delta={key: "" for key in WORKFLOW_STATE_KEYS}
+            ),
+        ),
+    )
 
 
 def trace_agent_event(
@@ -353,6 +412,7 @@ def handle_ticket_command(command_line: str) -> bool:
 
 
 async def chat() -> None:
+    configure_debug_logging()
     initialize_database()
     session_service = InMemorySessionService()
     session_id = str(uuid.uuid4())
@@ -428,6 +488,7 @@ async def chat() -> None:
             print(f"\nAssistant: {response}")
             continue
 
+        workflow_attempted = False
         try:
             ticket_handled, ticket_response, ticket_tool = (
                 await handle_natural_ticket_message(
@@ -485,6 +546,7 @@ async def chat() -> None:
                 if route == ROUTE_WORKFLOW
                 else router_runner
             )
+            workflow_attempted = True
             active_agent = (
                 troubleshooting_workflow
                 if route == ROUTE_WORKFLOW
@@ -553,13 +615,26 @@ async def chat() -> None:
                 print(f"\nAssistant: {response}")
                 got_response = True
             if not got_response:
+                await clear_failed_workflow_state(
+                    session_service,
+                    session_id,
+                )
                 print("\nThe agent finished without a text response. Please try again.")
         except errors.APIError as error:
+            log_exception_for_debug("Gemini request failed.")
+            if workflow_attempted:
+                await clear_failed_workflow_state(session_service, session_id)
             report_api_error(error)
         except (httpx.TransportError, TimeoutError):
+            log_exception_for_debug("Gemini connection failed.")
+            if workflow_attempted:
+                await clear_failed_workflow_state(session_service, session_id)
             print("\nCould not connect to Gemini. Check your internet connection and try again.\n")
-        except (OSError, sqlite3.Error) as error:
-            print(f"\nThe local support operation failed: {error}\n")
+        except (OSError, sqlite3.Error):
+            log_exception_for_debug("Local support operation failed.")
+            if workflow_attempted:
+                await clear_failed_workflow_state(session_service, session_id)
+            print("\nThe local support operation failed. Enable AGENTDESK_DEBUG for details.\n")
 
 
 def main() -> int:

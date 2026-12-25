@@ -11,6 +11,7 @@ from agent import troubleshooting_workflow
 from google.adk.events import Event, EventActions
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
+from agents.workflow import WORKFLOW_STATE_KEYS
 from agents.routing import (
     ROUTE_CLASSIFY,
     ROUTE_DIAGNOSTIC,
@@ -29,6 +30,22 @@ class RoutingMemoryTests(unittest.TestCase):
         self.assertEqual(route_intent("Hello!"), ROUTE_GREETING)
         self.assertEqual(route_intent("Hello, I have a VPN issue"), ROUTE_WORKFLOW)
         self.assertEqual(route_intent("My VPN disconnects during meetings"), ROUTE_WORKFLOW)
+        self.assertEqual(
+            route_intent("Help me install approved software"),
+            ROUTE_KNOWLEDGE,
+        )
+        self.assertEqual(
+            route_intent("How do I install Outlook?"),
+            ROUTE_KNOWLEDGE,
+        )
+        self.assertEqual(
+            route_intent("Where is the managed application catalog?"),
+            ROUTE_KNOWLEDGE,
+        )
+        self.assertEqual(
+            route_intent("The software installation failed"),
+            ROUTE_WORKFLOW,
+        )
         self.assertEqual(
             route_intent("My VPN disconnects; check status"),
             ROUTE_WORKFLOW,
@@ -301,6 +318,87 @@ class RoutingMemoryTests(unittest.TestCase):
             troubleshooting_workflow.name,
         )
         self.assertNotEqual(assistant_events[0].author, main.root_agent.name)
+
+    def test_failed_gemini_request_clears_partial_workflow_state(self) -> None:
+        class TestAPIError(Exception):
+            code = 503
+
+        class FailingRunner:
+            def __init__(self) -> None:
+                self.session_id = ""
+
+            def run_async(self, **kwargs) -> AsyncGenerator[Event, None]:
+                self.session_id = kwargs["session_id"]
+
+                async def fail_after_partial_state() -> AsyncGenerator[Event, None]:
+                    session = await session_service.get_session(
+                        app_name=main.APP_NAME,
+                        user_id=main.USER_ID,
+                        session_id=self.session_id,
+                    )
+                    if session is None:
+                        raise AssertionError(
+                            "The workflow session was not retained."
+                        )
+                    partial_event = Event(
+                        id="partial-workflow-state",
+                        invocation_id="partial-workflow-state",
+                        author=troubleshooting_workflow.name,
+                        actions=EventActions(
+                            state_delta={
+                                key: "stale result"
+                                for key in WORKFLOW_STATE_KEYS
+                            }
+                        ),
+                    )
+                    await session_service.append_event(session, partial_event)
+                    yield partial_event
+                    raise TestAPIError("full diagnostic detail")
+
+                return fail_after_partial_state()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            database_path = Path(temp_dir) / "memory.sqlite3"
+            session_service = InMemorySessionService()
+            workflow_runner = FailingRunner()
+            with (
+                patch.object(database, "DATABASE_PATH", database_path),
+                patch("main.initialize_database"),
+                patch("main.InMemorySessionService", return_value=session_service),
+                patch(
+                    "main.Runner",
+                    side_effect=[workflow_runner, FailingRunner()],
+                ),
+                patch("main.errors.APIError", TestAPIError),
+                patch(
+                    "builtins.input",
+                    side_effect=[
+                        "My VPN disconnects during meetings",
+                        "exit",
+                    ],
+                ),
+                patch("builtins.print") as print_mock,
+            ):
+                asyncio.run(main.chat())
+
+            session = asyncio.run(
+                session_service.get_session(
+                    app_name=main.APP_NAME,
+                    user_id=main.USER_ID,
+                    session_id=workflow_runner.session_id,
+                )
+            )
+            self.assertIsNotNone(session)
+            for key in WORKFLOW_STATE_KEYS:
+                self.assertEqual(session.state[key], "")
+            memory = database.get_conversation_memory(
+                main.USER_ID,
+                database_path=database_path,
+            )
+            self.assertEqual(memory["issue_summary"], "VPN support")
+            output = "\n".join(str(call) for call in print_mock.call_args_list)
+            self.assertIn("Gemini service is temporarily unavailable", output)
+            self.assertNotIn("full diagnostic detail", output)
 
 
 if __name__ == "__main__":

@@ -42,7 +42,9 @@ Gemini. Explicit diagnostic checks use only simulated tools. Ticket queries
 and mutations use the terminal controller and SQLite. Ambiguous requests go to
 a Gemini intent router, which can delegate issues and company-specific
 procedures to the existing workflow. Each workflow request clears its output
-keys, and the final troubleshooting proposal is displayed only after
+keys. The Knowledge agent's before-agent callback runs the local retrieval
+before its Gemini call and adds the results to workflow state. The final
+troubleshooting proposal is displayed only after
 Validation approves it. `InMemorySessionService` preserves conversation
 history within a session. SQLite stores only an allow-listed issue category
 and the last ticket ID, never a copied conversation transcript. `reset` clears
@@ -236,6 +238,17 @@ Start the terminal workflow assistant:
 python main.py
 ```
 
+Gemini 429 and 503 responses use the ADK/GenAI SDK's bounded retry policy:
+two attempts total (one retry) for those statuses and transient transport
+failures. The application does not replay the workflow, avoiding duplicate
+agent calls. Terminal errors remain concise. For full exception tracebacks on
+stderr, enable debug logging:
+
+```powershell
+$env:AGENTDESK_DEBUG = "1"
+python main.py
+```
+
 Example questions:
 
 - “My VPN connects but I cannot open an internal resource.” — likely article
@@ -245,12 +258,23 @@ Example questions:
 - “GitHub says I do not have access to a repository.” — likely article
   `KB-047`.
 - “Outlook messages are stuck in the Outbox.” — likely article `KB-028`.
+- “How do I install Outlook?” — the managed-catalog procedure is in `KB-041`;
+  the KB does not list product-specific approval or availability.
 
 The Knowledge agent marks evidence as `RELEVANT: YES` only when a retrieved
 article directly supports the request, otherwise `RELEVANT: NO`. Resolution
 and Validation use that assessment, and the final-response gate abstains unless
 the evidence is marked relevant and includes a KB ID. Similarity search is not
 a guarantee of relevance; unsupported company procedures must not be invented.
+The local retriever drops results with cosine distance above `0.65`. Software
+installation queries are expanded with managed-catalog terms so product-named
+requests (for example, installing Outlook) can surface the generic software
+procedure. This threshold is a conservative filter, not a relevance guarantee;
+the Knowledge and Validation agents still assess the retrieved article content.
+The smoke check ranked relevant software results around `0.30`–`0.64`, while
+unrelated desktop and weather queries were above `0.83`. KB-041–KB-045 cover the
+managed catalog, pending installations, failed updates, administrator prompts,
+and blocked installers; they do not enumerate approved applications.
 
 ## Validation
 

@@ -42,6 +42,7 @@ class FakeEmbeddings:
     def __init__(self) -> None:
         self.embedded_texts = []
         self.encode_options: list[dict[str, object]] = []
+        self.query_texts: list[str] = []
 
     @staticmethod
     def _vector(text: str) -> list[float]:
@@ -58,6 +59,7 @@ class FakeEmbeddings:
     ) -> FakeVector | FakeVectors:
         self.encode_options.append(kwargs)
         if isinstance(texts, str):
+            self.query_texts.append(texts)
             return FakeVector(self._vector(texts))
         self.embedded_texts.extend(texts)
         return FakeVectors(self._vector(text) for text in texts)
@@ -119,6 +121,45 @@ class RagTests(unittest.TestCase):
         self.assertIsInstance(match["distance"], float)
         self.assertEqual(embeddings.encode_options[0]["batch_size"], 8)
         self.assertTrue(embeddings.encode_options[0]["normalize_embeddings"])
+
+    def test_irrelevant_results_past_distance_threshold_are_excluded(self) -> None:
+        self.write_articles(
+            article("KB-101", "VPN connection issue", "vpn will not connect")
+        )
+        embeddings = FakeEmbeddings()
+        ingest_knowledge_base(self.kb_path, self.chroma_path, embeddings)
+
+        with (
+            patch.object(rag, "CHROMA_PATH", self.chroma_path),
+            patch.object(rag, "get_embedding_model", return_value=embeddings),
+        ):
+            result = rag.retrieve_knowledge("desktop wallpaper", top_k=1)
+
+        self.assertIsNone(result["error"])
+        self.assertEqual(result["results"], [])
+
+    def test_software_installation_search_expands_to_catalog_procedures(self) -> None:
+        self.write_articles(
+            article(
+                "KB-401",
+                "Approved Outlook installation",
+                "outlook install through managed software catalog",
+                "Software installation",
+            )
+        )
+        embeddings = FakeEmbeddings()
+        ingest_knowledge_base(self.kb_path, self.chroma_path, embeddings)
+
+        with (
+            patch.object(rag, "CHROMA_PATH", self.chroma_path),
+            patch.object(rag, "get_embedding_model", return_value=embeddings),
+        ):
+            result = rag.retrieve_knowledge("How do I install Outlook?", top_k=1)
+
+        self.assertEqual(embeddings.query_texts, [
+            "How do I install Outlook? approved application managed software catalog installation"
+        ])
+        self.assertEqual(result["results"][0]["metadata"]["kb_id"], "KB-401")
 
     def test_empty_query_returns_error_without_loading_model(self) -> None:
         with patch.object(rag, "get_embedding_model", side_effect=AssertionError):
