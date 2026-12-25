@@ -65,6 +65,76 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(fetched, updated)
         self.assertEqual(listed, [updated])
 
+    def test_persistent_memory_only_stores_allowlisted_summaries_and_ticket_ids(self) -> None:
+        database.save_conversation_memory(
+            "test-user",
+            issue_summary="VPN support",
+            database_path=self.database_path,
+        )
+        with self.assertRaisesRegex(ValueError, "supported, non-sensitive"):
+            database.save_conversation_memory(
+                "test-user",
+                issue_summary="password is hunter2",
+                database_path=self.database_path,
+            )
+
+        ticket = database.create_ticket(
+            "VPN issue",
+            "Cannot connect.",
+            database_path=self.database_path,
+            confirmed=True,
+        )
+        database.save_conversation_memory(
+            "test-user",
+            last_ticket_id=ticket["ticket_id"],
+            database_path=self.database_path,
+        )
+        memory = database.get_conversation_memory(
+            "test-user",
+            database_path=self.database_path,
+        )
+        self.assertEqual(memory["issue_summary"], "VPN support")
+        self.assertEqual(memory["last_ticket_id"], ticket["ticket_id"])
+
+        database.clear_issue_summary(
+            "test-user",
+            database_path=self.database_path,
+        )
+        reset_memory = database.get_conversation_memory(
+            "test-user",
+            database_path=self.database_path,
+        )
+        self.assertIsNone(reset_memory["issue_summary"])
+        self.assertEqual(reset_memory["last_ticket_id"], ticket["ticket_id"])
+
+    def test_find_tickets_by_status_returns_only_matching_rows(self) -> None:
+        open_ticket = database.create_ticket(
+            "Open VPN issue",
+            "VPN disconnects.",
+            database_path=self.database_path,
+            confirmed=True,
+        )
+        closed_ticket = database.create_ticket(
+            "Closed Outlook issue",
+            "Outlook was repaired.",
+            database_path=self.database_path,
+            confirmed=True,
+        )
+        database.update_ticket(
+            closed_ticket["ticket_id"],
+            status="closed",
+            database_path=self.database_path,
+            confirmed=True,
+        )
+
+        self.assertEqual(
+            database.find_tickets_by_status(
+                "open",
+                database_path=self.database_path,
+            ),
+            [open_ticket],
+        )
+
     def test_parameterized_text_and_validation(self) -> None:
         summary = "VPN'; DROP TABLE tickets;--"
         ticket = database.create_ticket(

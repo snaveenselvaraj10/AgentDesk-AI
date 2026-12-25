@@ -1,4 +1,4 @@
-# AgentDesk AI — Phase 4: Ticket Management and Simulated Diagnostics
+# AgentDesk AI — Phase 5: Conditional Routing, Memory, and Approval
 
 [![CI](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml)
 
@@ -17,28 +17,42 @@ data/it_support_kb.txt
     -> native ChromaDB PersistentClient (cosine distance, chroma_db/)
 
 Chat:
-Terminal -> ticket intent/confirmation controller -> SQLite (ticket actions)
-         -> ADK Runner -> SequentialAgent
+Terminal -> ticket intent/approval controller -> SQLite (ticket actions)
+         -> deterministic intent routing
+              -> direct greeting or simulated diagnostic
+              -> validated RAG troubleshooting workflow
+              -> ADK intent router -> delegated SequentialAgent
                            -> Coordinator
                            -> ParallelAgent: Knowledge + Diagnostic
                            -> LoopAgent (max 2): Resolution + Validation
                            -> validated response -> terminal
+         -> SQLite minimal memory (issue category, last ticket ID)
 
 Knowledge -> retrieve_knowledge function tool
           -> local ChromaDB + cached CPU embeddings
 All LlmAgents -> Gemini Developer API
 ```
 
-Ingestion is run explicitly, not on application startup. `InMemorySessionService`
-preserves chat history within a conversation, including controller-handled
-ticket turns; each support request clears the prior workflow output keys
-without replacing the session. `reset` starts a fresh session and `exit` quits.
-Retrieval and ticket-controller actions do not call Gemini. A final support
-response is shown only when the Validation agent approves a non-empty
-proposal; otherwise the assistant reports that it could not validate the
-proposed steps and recommends contacting the IT help desk.
+Ingestion is run explicitly, not on application startup. Documentation
+questions use the Knowledge agent and local retrieval, followed by Resolution
+and Validation; raw KB articles are not returned directly. If no relevant KB
+evidence is identified, the application returns a fixed abstention instead of
+an unsupported procedure. Greetings are handled deterministically without
+Gemini. Explicit diagnostic checks use only simulated tools. Ticket queries
+and mutations use the terminal controller and SQLite. Ambiguous requests go to
+a Gemini intent router, which can delegate issues and company-specific
+procedures to the existing workflow. Each workflow request clears its output
+keys, and the final troubleshooting proposal is displayed only after
+Validation approves it. `InMemorySessionService` preserves conversation
+history within a session. SQLite stores only an allow-listed issue category
+and the last ticket ID, never a copied conversation transcript. `reset` clears
+the current session and durable issue category while retaining the last ticket
+reference; pending approvals are session-only and are discarded on reset or
+process restart. Terminal-generated assistant events use the workflow's
+registered agent identity, which is shared by the direct and delegated runner
+paths and avoids storing unrecognized `agentdesk_router` events.
 
-## Phase 3 and 4 workflows
+## Phase 3–5 workflows
 
 The five Phase 3 LlmAgents share the current request and workflow results using
 ADK session state and `output_key`:
@@ -74,7 +88,9 @@ does not receive ticket tools for unrelated requests.
 The Diagnostic agent has `check_vpn_status` and `check_service_status`; these
 return clearly labeled simulated results and never inspect a real device,
 network, or service. Their exact returned status and message are included once
-in the final response as simulated output, while the trace shows the tool call.
+in the final response as simulated output, while the trace is printed on a
+separate terminal line. Standalone diagnostic responses also separate the
+simulated status/details from the `[trace]` line.
 Diagnostic findings are cleared between workflow requests. Ticket writes are
 intentionally not exposed to LLM agents.
 
@@ -101,6 +117,44 @@ The session retains the last referenced ticket ID, so a follow-up such as
 `close this issue solved` can target that record; it still asks for explicit
 confirmation before marking it resolved. A confirmation phrase cannot be used
 as a missing ticket summary or description.
+
+Phase 5 binds each pending confirmation to a snapshot of the exact ticket
+action parameters. The application validates that snapshot before the
+database write, clears the pending action before executing it, and rejects
+changed, cancelled, or repeated approvals. Google ADK 2.17.1 provides
+`ToolContext.request_confirmation` and `ToolConfirmation`; because ticket
+writes are deliberately handled outside the LLM workflow, the terminal
+controller uses the ADK `ToolConfirmation` payload model with its own
+application-level approval gate rather than exposing a write tool to the
+model. A `YES` response is never inferred from model-generated text.
+
+`Close my open ticket` closes the ticket only when exactly one open ticket
+exists, and still asks for confirmation. If several are open, the assistant
+lists their IDs and asks which one; if none are open, no update is proposed.
+Ticket ID context is persisted in SQLite so an unambiguous follow-up can work
+after a process restart. Pending approvals are not persisted.
+
+### Phase 5 routing and memory
+
+The terminal uses deterministic routing for clear requests:
+
+- Documented-procedure questions run Knowledge retrieval, Resolution, and
+  Validation; they do not return raw articles.
+- Explicit simulated VPN/service checks call only the relevant diagnostic tool.
+- Greetings receive a fixed response without an LLM call.
+- Reported symptoms use the full troubleshooting workflow.
+- Unclear requests use the Gemini router, which delegates support issues to
+  the SequentialAgent workflow or asks for clarification.
+- Ticket actions remain local and bypass the language model.
+
+Session history remains isolated by ADK session. Current workflow outputs are
+cleared on each request; a separate session-memory value carries only an
+allow-listed category when useful. SQLite persists a fixed category label (for
+example, `VPN support`) and a validated ticket ID, not user-provided issue
+text, credentials, or full conversation history. Reset clears the category
+memory and pending actions, while retaining the last ticket reference for
+follow-up. The durable memory is local to this application and uses the same
+ignored SQLite database file as tickets.
 
 Existing terminal shortcuts remain available:
 
@@ -192,9 +246,11 @@ Example questions:
   `KB-047`.
 - “Outlook messages are stuck in the Outbox.” — likely article `KB-028`.
 
-The agent should use the retrieval tool and cite relevant KB IDs. Similarity
-search is not a guarantee of relevance; if no relevant article is found, the
-agent should say so and clearly label any general troubleshooting advice.
+The Knowledge agent marks evidence as `RELEVANT: YES` only when a retrieved
+article directly supports the request, otherwise `RELEVANT: NO`. Resolution
+and Validation use that assessment, and the final-response gate abstains unless
+the evidence is marked relevant and includes a KB ID. Similarity search is not
+a guarantee of relevance; unsupported company procedures must not be invented.
 
 ## Validation
 
@@ -202,7 +258,7 @@ Run tests and basic checks from the project root:
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m py_compile agent.py main.py rag.py ingest.py agents\__init__.py agents\workflow.py database.py tools\__init__.py tools\ticket_tools.py tools\diagnostic_tools.py tools\ticket_conversation.py tests\test_rag.py tests\test_workflow.py tests\test_database.py tests\test_ticket_conversation.py
+python -m py_compile agent.py main.py rag.py ingest.py agents\__init__.py agents\workflow.py agents\routing.py database.py tools\__init__.py tools\ticket_tools.py tools\diagnostic_tools.py tools\ticket_conversation.py tests\test_rag.py tests\test_workflow.py tests\test_database.py tests\test_ticket_conversation.py tests\test_routing_memory.py
 python -m pip check
 ```
 
@@ -232,24 +288,40 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   deprecated in favor of a newer `Workflow` API. They are retained because
   this phase explicitly requires them and the newer API is not yet a substitute
   for LlmAgent sub-agents.
+- ADK also emits a deprecation warning for `GOOGLE_GENAI_USE_VERTEXAI` and
+  recommends `GOOGLE_GENAI_USE_ENTERPRISE`; the existing Developer API setting
+  is retained for this phase, and the warning is not suppressed.
 - Retrieval quality depends on the query and small example corpus. Model-based
   validation is a best-effort check, not a substitute for human IT review.
-- Each request may use multiple Gemini calls: one classification, parallel
-  knowledge and diagnostic runs, then up to two resolution/validation passes.
-- Gemini chat still requires a valid API key, network access, and available
-  model quota. Retrieval alone makes no Gemini request.
+- The full workflow uses one Coordinator call, parallel Knowledge and
+  Diagnostic calls, and up to two Resolution/Validation passes. Ambiguous
+  requests may add one router call. Greetings, standalone diagnostics, and
+  ticket paths do not call Gemini.
+- ADK currently warns that delegated workflow transfers do not use context
+  caching and resend the prompt prefix. Caching remains disabled: the explicit
+  `context_cache_config` path has not been verified as compatible with this
+  Gemini Developer API/free-tier setup and free of additional cost. No cache
+  configuration or paid service is enabled.
+- Knowledge and troubleshooting workflows require a valid API key, network
+  access, and available model quota. Embeddings and Chroma retrieval remain
+  local, but Knowledge/Resolution/Validation use Gemini.
 - Natural-language ticket intent recognition uses deterministic wording
   patterns; use the `/ticket` shortcuts if a request is not recognized.
 
 ## Project files
 
-- `agent.py`: exports the configured root workflow and project path.
+- `agent.py`: exports the intent router, troubleshooting workflow, and project
+  path.
 - `agents/workflow.py`: five specialized LlmAgents, native ADK workflow
-  composition, state handling, validation, and final-response gating.
+  composition, intent delegation, state handling, validation, and response
+  gating.
+- `agents/routing.py`: deterministic low-cost route and fixed memory-category
+  selection.
 - `main.py`: terminal chat, session persistence, actual event traces, reset/
-  exit, natural-language ticket collection/confirmation, slash-command
+  exit, deterministic greeting/diagnostic paths, ticket approval, slash-command
   shortcuts, and API error handling.
-- `database.py`: persistent SQLite ticket schema and validated CRUD operations.
+- `database.py`: persistent SQLite ticket and allow-listed conversation-memory
+  schemas with validated operations.
 - `tools/ticket_tools.py`: structured ticket tools with write confirmation gates.
 - `tools/diagnostic_tools.py`: explicitly simulated VPN and service checks.
 - `ingest.py`: TextLoader parsing, article-aware chunking, and idempotent native
@@ -262,9 +334,12 @@ documents. These checks used the CPU embedding model and did not call Gemini.
 - `tests/test_database.py`: SQLite CRUD, confirmation, duplicate-action, and
   simulated diagnostic tests.
 - `tools/ticket_conversation.py`: session-backed natural-language ticket
-  collection, confirmation, status lookup, and exactly-once writes.
+  collection, parameter-bound confirmation, status lookup, open-ticket
+  disambiguation, and exactly-once writes.
 - `tests/test_ticket_conversation.py`: temporary-database tests for natural
   ticket creation, cancellation, updates, listing, status, last-ticket
-  references, and duplicate confirmation.
+  references, approval binding, open-ticket ambiguity, and restart behavior.
+- `tests/test_routing_memory.py`: deterministic routes, local-only retrieval,
+  and safe persistent-memory behavior.
 - `requirements.txt`: Phase 1 dependencies, Phase 2 RAG dependencies, and
   compatible telemetry pins.

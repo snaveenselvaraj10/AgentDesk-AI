@@ -4,8 +4,11 @@ from typing import Any
 
 from google.adk.events import Event, EventActions
 from google.adk.sessions import InMemorySessionService
+from google.adk.tools.tool_confirmation import ToolConfirmation
 from google.genai import types
 
+import database
+from agents.workflow import SESSION_EVENT_AUTHOR
 from tools.ticket_tools import (
     create_ticket,
     get_ticket_status,
@@ -15,8 +18,11 @@ from tools.ticket_tools import (
 
 PENDING_TICKET_ACTION_KEY = "pending_ticket_action"
 LAST_REFERENCED_TICKET_KEY = "last_referenced_ticket_id"
-ASSISTANT_EVENT_AUTHOR = "agentdesk_workflow"
 TICKET_ID_PATTERN = re.compile(r"\bTKT-[0-9A-F]{32}\b", re.IGNORECASE)
+OPEN_TICKET_REFERENCE_PATTERN = re.compile(
+    r"\b(?:my|an?|the)\s+open\s+ticket\b",
+    re.IGNORECASE,
+)
 CREATE_PATTERN = re.compile(
     r"\b(?:create|open|raise|submit)\s+(?:(?:me|a|an|new)\s+)*ticket\b",
     re.IGNORECASE,
@@ -177,6 +183,35 @@ def _confirmation_prompt(action: dict[str, Any]) -> str:
     )
 
 
+def _action_parameters(action: dict[str, Any]) -> dict[str, object]:
+    keys = ("action", "ticket_id", "summary", "description", "priority", "status")
+    return {key: action[key] for key in keys if key in action}
+
+
+def _store_confirmation(action: dict[str, Any]) -> None:
+    action["confirmation"] = ToolConfirmation(
+        hint=_confirmation_prompt(action),
+        payload=_action_parameters(action),
+    ).model_dump()
+
+
+def _approved_confirmation(
+    action: dict[str, Any],
+) -> ToolConfirmation | None:
+    try:
+        requested = ToolConfirmation.model_validate(action.get("confirmation"))
+    except (TypeError, ValueError):
+        return None
+    expected_payload = _action_parameters(action)
+    if requested.payload != expected_payload:
+        return None
+    return ToolConfirmation(
+        hint=requested.hint,
+        confirmed=True,
+        payload=requested.payload,
+    )
+
+
 def _is_affirmative(text: str) -> bool:
     normalized = re.sub(r"[,.!?]+", "", text.strip().lower())
     return normalized in AFFIRMATIVE_RESPONSES
@@ -267,6 +302,11 @@ async def _append_message(
         actions=actions,
     )
     await session_service.append_event(session, event)
+    if last_ticket_id is not None:
+        database.save_conversation_memory(
+            user_id,
+            last_ticket_id=last_ticket_id,
+        )
 
 
 async def _record_turn(
@@ -279,10 +319,6 @@ async def _record_turn(
     pending_action: dict[str, Any] | None,
     last_ticket_id: str | None = None,
 ) -> None:
-    if last_ticket_id is None and pending_action is not None:
-        pending_ticket_id = pending_action.get("ticket_id")
-        if isinstance(pending_ticket_id, str):
-            last_ticket_id = _ticket_id(pending_ticket_id)
     invocation_id = str(uuid.uuid4())
     await _append_message(
         session_service,
@@ -301,7 +337,7 @@ async def _record_turn(
         app_name,
         user_id,
         session_id,
-        ASSISTANT_EVENT_AUTHOR,
+        SESSION_EVENT_AUTHOR,
         response,
         invocation_id,
     )
@@ -327,7 +363,7 @@ async def clear_pending_ticket_action(
         app_name,
         user_id,
         session_id,
-        ASSISTANT_EVENT_AUTHOR,
+        SESSION_EVENT_AUTHOR,
         "Pending natural-language ticket action cancelled.",
         str(uuid.uuid4()),
         pending_action=None,
@@ -338,7 +374,15 @@ async def clear_pending_ticket_action(
 
 def _execute_confirmed_action(
     action: dict[str, Any],
+    confirmation: ToolConfirmation,
 ) -> tuple[str, str, str | None]:
+    if (
+        confirmation.confirmed is not True
+        or confirmation.payload != _action_parameters(action)
+    ):
+        raise PermissionError(
+            "The approved ticket action does not match the pending parameters."
+        )
     if action["action"] == "create":
         result = create_ticket(
             action["summary"],
@@ -363,10 +407,16 @@ def _execute_confirmed_action(
         priority=action.get("priority"),
         confirmed=True,
     )
+    ticket = result.get("ticket")
+    ticket_id = (
+        ticket.get("ticket_id")
+        if result.get("ok") and isinstance(ticket, dict)
+        else None
+    )
     return (
         _ticket_response(result, "update the ticket"),
         "update_ticket",
-        action["ticket_id"],
+        ticket_id if isinstance(ticket_id, str) else None,
     )
 
 
@@ -406,10 +456,46 @@ async def handle_natural_ticket_message(
 
     last_ticket_id = session.state.get(LAST_REFERENCED_TICKET_KEY)
     if not isinstance(last_ticket_id, str) or _ticket_id(last_ticket_id) is None:
-        last_ticket_id = None
+        last_ticket_id = database.get_conversation_memory(user_id)["last_ticket_id"]
     action = _new_action(user_text, last_ticket_id)
     if action is None:
         return False, None, None
+
+    if (
+        action["action"] == "update"
+        and action.get("ticket_id") is None
+        and action.get("status") == "closed"
+        and OPEN_TICKET_REFERENCE_PATTERN.search(user_text)
+    ):
+        open_tickets = database.find_tickets_by_status("open")
+        if not open_tickets:
+            response = "You do not have an open ticket in the local database."
+            await _record_turn(
+                session_service, app_name, user_id, session_id,
+                user_text, response, None,
+            )
+            return True, response, "find_tickets_by_status"
+        if len(open_tickets) == 1:
+            action["ticket_id"] = open_tickets[0]["ticket_id"]
+            action["phase"] = "awaiting_confirmation"
+        else:
+            action["phase"] = "collect_ticket_id"
+            choices = "\n".join(
+                f"- {ticket['ticket_id']}: {ticket['summary']}"
+                for ticket in open_tickets
+            )
+            response = (
+                "I found multiple open tickets. Which one should I close?\n"
+                f"{choices}"
+            )
+            await _record_turn(
+                session_service, app_name, user_id, session_id,
+                user_text, response, action,
+            )
+            return True, response, "find_tickets_by_status"
+
+    if action.get("phase") == "awaiting_confirmation":
+        _store_confirmation(action)
 
     if action["action"] == "list":
         response = _list_response(list_tickets())
@@ -424,7 +510,10 @@ async def handle_natural_ticket_message(
         response = _status_response(result)
         await _record_turn(
             session_service, app_name, user_id, session_id,
-            user_text, response, None, action["ticket_id"],
+            user_text,
+            response,
+            None,
+            action["ticket_id"] if result.get("ok") else None,
         )
         return True, response, "get_ticket_status"
 
@@ -500,7 +589,10 @@ async def _continue_pending_action(
         response = _status_response(result)
         await _record_turn(
             session_service, app_name, user_id, session_id,
-            user_text, response, None, ticket_id,
+            user_text,
+            response,
+            None,
+            ticket_id if result.get("ok") else None,
         )
         return True, response, "get_ticket_status"
 
@@ -567,6 +659,7 @@ async def _continue_create_action(
         action["description"] = description
         action["priority"] = _priority(user_text) or action["priority"]
         action["phase"] = "awaiting_confirmation"
+        _store_confirmation(action)
         response = _confirmation_prompt(action)
         await _record_turn(
             session_service, app_name, user_id, session_id,
@@ -579,9 +672,23 @@ async def _continue_create_action(
             priority = _priority(user_text)
             if priority:
                 action["priority"] = priority
+                _store_confirmation(action)
                 response = _confirmation_prompt(action)
             else:
                 response = "Reply YES to create the ticket or NO to cancel."
+            await _record_turn(
+                session_service, app_name, user_id, session_id,
+                user_text, response, action,
+            )
+            return response, None
+
+        confirmation = _approved_confirmation(action)
+        if confirmation is None:
+            _store_confirmation(action)
+            response = (
+                "The pending action changed and must be reviewed again. "
+                f"{_confirmation_prompt(action)}"
+            )
             await _record_turn(
                 session_service, app_name, user_id, session_id,
                 user_text, response, action,
@@ -592,13 +699,16 @@ async def _continue_create_action(
             session_service, app_name, user_id, session_id,
             user_text, "Creating the confirmed ticket.", None,
         )
-        response, tool_name, ticket_id = _execute_confirmed_action(action)
+        response, tool_name, ticket_id = _execute_confirmed_action(
+            action,
+            confirmation,
+        )
         await _append_message(
             session_service,
             app_name,
             user_id,
             session_id,
-            ASSISTANT_EVENT_AUTHOR,
+            SESSION_EVENT_AUTHOR,
             response,
             str(uuid.uuid4()),
             last_ticket_id=ticket_id,
@@ -649,6 +759,7 @@ async def _continue_update_action(
             )
             return True, response, None
         action["phase"] = "awaiting_confirmation"
+        _store_confirmation(action)
         response = _confirmation_prompt(action)
         await _record_turn(
             session_service, app_name, user_id, session_id,
@@ -664,6 +775,7 @@ async def _continue_update_action(
                 action["status"] = status
             if priority:
                 action["priority"] = priority
+            _store_confirmation(action)
             response = (
                 _confirmation_prompt(action)
                 if status or priority
@@ -675,17 +787,33 @@ async def _continue_update_action(
             )
             return True, response, None
 
+        confirmation = _approved_confirmation(action)
+        if confirmation is None:
+            _store_confirmation(action)
+            response = (
+                "The pending action changed and must be reviewed again. "
+                f"{_confirmation_prompt(action)}"
+            )
+            await _record_turn(
+                session_service, app_name, user_id, session_id,
+                user_text, response, action,
+            )
+            return True, response, None
+
         await _record_turn(
             session_service, app_name, user_id, session_id,
             user_text, "Applying the confirmed ticket update.", None,
         )
-        response, tool_name, ticket_id = _execute_confirmed_action(action)
+        response, tool_name, ticket_id = _execute_confirmed_action(
+            action,
+            confirmation,
+        )
         await _append_message(
             session_service,
             app_name,
             user_id,
             session_id,
-            ASSISTANT_EVENT_AUTHOR,
+            SESSION_EVENT_AUTHOR,
             response,
             str(uuid.uuid4()),
             last_ticket_id=ticket_id,

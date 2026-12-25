@@ -2,18 +2,36 @@ import asyncio
 import json
 import os
 import shlex
+import sqlite3
 import sys
 import uuid
 
 import httpx
 from google.adk.events import Event
+from google.adk.events import EventActions
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import errors, types
 
-from agent import PROJECT_ROOT, root_agent
-from agents.workflow import validation_outcome, workflow_state_delta
+from agent import PROJECT_ROOT, root_agent, troubleshooting_workflow
+from agents.routing import (
+    ROUTE_CLASSIFY,
+    ROUTE_DIAGNOSTIC,
+    ROUTE_GREETING,
+    ROUTE_KNOWLEDGE,
+    ROUTE_WORKFLOW,
+    issue_memory_summary,
+    route_intent,
+)
+from agents.workflow import (
+    SESSION_EVENT_AUTHOR,
+    SESSION_MEMORY_KEY,
+    validation_outcome,
+    workflow_state_delta,
+)
+import database
 from database import initialize_database
+from tools.diagnostic_tools import check_service_status, check_vpn_status
 from tools.ticket_tools import (
     create_ticket,
     get_ticket_status,
@@ -157,6 +175,71 @@ def _ticket_input(prompt: str) -> str | None:
         return None
 
 
+def diagnostic_answer(query: str) -> tuple[str, str]:
+    if "vpn" in query.lower():
+        name = "check_vpn_status"
+        label = "VPN status"
+        result = check_vpn_status()
+    else:
+        service_name = "Outlook" if "outlook" in query.lower() else "Network"
+        name = "check_service_status"
+        label = f"{service_name} status"
+        result = check_service_status(service_name)
+    status = result.get("status")
+    details = result.get("message") or result.get("error")
+    lines = [f"Simulated diagnostic: {label}"]
+    if isinstance(status, str):
+        lines.append(f"Status: {status}")
+    if isinstance(details, str):
+        lines.append(f"Details: {details}")
+    lines.append("No real device, network, or service was checked.")
+    return name, "\n".join(lines)
+
+
+async def append_terminal_turn(
+    session_service: InMemorySessionService,
+    session_id: str,
+    user_text: str,
+    response: str,
+    session_memory: str | None,
+) -> None:
+    session = await session_service.get_session(
+        app_name=APP_NAME,
+        user_id=USER_ID,
+        session_id=session_id,
+    )
+    if session is None:
+        raise RuntimeError(f"Conversation session {session_id} was not found.")
+    invocation_id = str(uuid.uuid4())
+    await session_service.append_event(
+        session,
+        Event(
+            id=str(uuid.uuid4()),
+            invocation_id=invocation_id,
+            author="user",
+            content=types.Content(
+                role="user",
+                parts=[types.Part(text=user_text)],
+            ),
+        ),
+    )
+    actions = EventActions()
+    actions.state_delta[SESSION_MEMORY_KEY] = session_memory or ""
+    await session_service.append_event(
+        session,
+        Event(
+            id=str(uuid.uuid4()),
+            invocation_id=invocation_id,
+            author=SESSION_EVENT_AUTHOR,
+            content=types.Content(
+                role="model",
+                parts=[types.Part(text=response)],
+            ),
+            actions=actions,
+        ),
+    )
+
+
 def _create_ticket_interactively() -> None:
     summary = _ticket_input("Ticket summary: ")
     if summary is None:
@@ -278,7 +361,12 @@ async def chat() -> None:
         user_id=USER_ID,
         session_id=session_id,
     )
-    runner = Runner(
+    workflow_runner = Runner(
+        agent=troubleshooting_workflow,
+        app_name=APP_NAME,
+        session_service=session_service,
+    )
+    router_runner = Runner(
         agent=root_agent,
         app_name=APP_NAME,
         session_service=session_service,
@@ -303,6 +391,7 @@ async def chat() -> None:
                 user_id=USER_ID,
                 session_id=session_id,
             )
+            database.clear_issue_summary(USER_ID)
             session_id = str(uuid.uuid4())
             await session_service.create_session(
                 app_name=APP_NAME,
@@ -321,6 +410,24 @@ async def chat() -> None:
         if not user_input:
             continue
 
+        route = route_intent(user_input)
+        if route == ROUTE_GREETING:
+            response = (
+                "Hello! I can help with VPN, Windows, Outlook, connectivity, "
+                "passwords/MFA, software, and access issues. What are you "
+                "experiencing? Please do not share passwords or one-time codes."
+            )
+            print("[trace] Deterministic greeting response")
+            await append_terminal_turn(
+                session_service,
+                session_id,
+                user_input,
+                response,
+                None,
+            )
+            print(f"\nAssistant: {response}")
+            continue
+
         try:
             ticket_handled, ticket_response, ticket_tool = (
                 await handle_natural_ticket_message(
@@ -333,8 +440,35 @@ async def chat() -> None:
             )
             if ticket_handled:
                 if ticket_tool:
-                    print(f"[trace] Ticket tool {ticket_tool} executed")
+                    if ticket_tool == "find_tickets_by_status":
+                        print("[trace] SQLite lookup find_tickets_by_status completed")
+                    else:
+                        print(f"[trace] Ticket tool {ticket_tool} executed")
                 print(f"\nAssistant: {ticket_response}")
+                continue
+
+            if route == ROUTE_KNOWLEDGE:
+                route = ROUTE_WORKFLOW
+            memory = database.get_conversation_memory(USER_ID)
+            session_memory = memory["issue_summary"]
+            if route in {ROUTE_DIAGNOSTIC, ROUTE_WORKFLOW}:
+                session_memory = issue_memory_summary(user_input)
+                database.save_conversation_memory(
+                    USER_ID,
+                    issue_summary=session_memory,
+                )
+
+            if route == ROUTE_DIAGNOSTIC:
+                tool_name, response = diagnostic_answer(user_input)
+                print(f"[trace] {TOOL_TRACE_LABELS[tool_name]}")
+                await append_terminal_turn(
+                    session_service,
+                    session_id,
+                    user_input,
+                    response,
+                    session_memory,
+                )
+                print(f"\nAssistant: {response}")
                 continue
 
             message = types.Content(
@@ -344,11 +478,26 @@ async def chat() -> None:
             got_response = False
             loop_iteration = 0
             diagnostic_results = []
+            routed_final_responses = []
+            router_delegated = False
+            runner = (
+                workflow_runner
+                if route == ROUTE_WORKFLOW
+                else router_runner
+            )
+            active_agent = (
+                troubleshooting_workflow
+                if route == ROUTE_WORKFLOW
+                else root_agent
+            )
             async for event in runner.run_async(
                 user_id=USER_ID,
                 session_id=session_id,
                 new_message=message,
-                state_delta=workflow_state_delta(user_input),
+                state_delta=workflow_state_delta(
+                    user_input,
+                    session_memory=session_memory,
+                ),
             ):
                 trace_message, loop_iteration, event_text = trace_agent_event(
                     event,
@@ -358,6 +507,12 @@ async def chat() -> None:
                     print(trace_message)
 
                 for function_call in event.get_function_calls():
+                    if function_call.name == "transfer_to_agent":
+                        arguments = function_call.args or {}
+                        target = arguments.get("agent_name")
+                        if isinstance(target, str):
+                            print(f"[trace] Intent router -> {target}")
+                            router_delegated = True
                     trace_label = TOOL_TRACE_LABELS.get(function_call.name)
                     if trace_label:
                         print(f"[trace] {trace_label}")
@@ -369,7 +524,17 @@ async def chat() -> None:
                     if diagnostic_result:
                         diagnostic_results.append(diagnostic_result)
 
-                if event.author == root_agent.name and event.is_final_response():
+                if route == ROUTE_CLASSIFY and (
+                    event.author
+                    in {root_agent.name, troubleshooting_workflow.name}
+                    and event.is_final_response()
+                ):
+                    if event_text:
+                        routed_final_responses.append(event_text)
+                elif (
+                    event.author == active_agent.name
+                    and event.is_final_response()
+                ):
                     if event_text:
                         response = include_simulated_diagnostics(
                             event_text,
@@ -378,12 +543,23 @@ async def chat() -> None:
                         print(f"\nAssistant: {response}")
                         got_response = True
 
+            if route == ROUTE_CLASSIFY and routed_final_responses:
+                if not router_delegated:
+                    print("[trace] Intent router complete")
+                response = include_simulated_diagnostics(
+                    routed_final_responses[-1],
+                    diagnostic_results,
+                )
+                print(f"\nAssistant: {response}")
+                got_response = True
             if not got_response:
                 print("\nThe agent finished without a text response. Please try again.")
         except errors.APIError as error:
             report_api_error(error)
         except (httpx.TransportError, TimeoutError):
             print("\nCould not connect to Gemini. Check your internet connection and try again.\n")
+        except (OSError, sqlite3.Error) as error:
+            print(f"\nThe local support operation failed: {error}\n")
 
 
 def main() -> int:

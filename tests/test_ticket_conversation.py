@@ -5,7 +5,10 @@ from unittest.mock import patch
 
 import database
 import main
+from agent import troubleshooting_workflow
+from google.adk.events import Event, EventActions
 from google.adk.sessions import InMemorySessionService
+from google.genai import types
 from tools.ticket_conversation import (
     LAST_REFERENCED_TICKET_KEY,
     PENDING_TICKET_ACTION_KEY,
@@ -68,14 +71,14 @@ class TicketConversationTests(unittest.IsolatedAsyncioTestCase):
         pending = await self.pending_action()
         self.assertIsNotNone(pending)
         self.assertEqual(pending["phase"], "collect_description")
-        self.assertFalse(self.database_path.exists())
+        self.assertEqual(database.list_tickets(), [])
 
         handled, response, _ = await self.send(
             "VPN disconnects during video calls."
         )
         self.assertTrue(handled)
         self.assertIn("Type YES", response)
-        self.assertFalse(self.database_path.exists())
+        self.assertEqual(database.list_tickets(), [])
 
         handled, response, tool_name = await self.send("Yes, create it")
         self.assertTrue(handled)
@@ -102,10 +105,13 @@ class TicketConversationTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertTrue(assistant_events)
         self.assertTrue(
-            all(event.author == main.root_agent.name for event in assistant_events)
+            all(
+                event.author == troubleshooting_workflow.name
+                for event in assistant_events
+            )
         )
         self.assertFalse(
-            any(event.author == "ticket_conversation" for event in session.events)
+            any(event.author == "agentdesk_router" for event in session.events)
         )
 
         handled, _, _ = await self.send("Yes, create it")
@@ -121,7 +127,7 @@ class TicketConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Cancelled", response)
         self.assertIsNone(tool_name)
         self.assertIsNone(await self.pending_action())
-        self.assertFalse(self.database_path.exists())
+        self.assertEqual(database.list_tickets(), [])
 
     async def test_natural_create_collects_missing_summary(self) -> None:
         handled, response, _ = await self.send("Create a ticket")
@@ -275,6 +281,134 @@ class TicketConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool_name, "update_ticket")
         self.assertIn("status closed", response)
         self.assertEqual(database.get_ticket_status(ticket_id)["status"], "closed")
+
+    async def test_close_my_open_ticket_resolves_only_one_open_ticket(self) -> None:
+        ticket = create_ticket(
+            "VPN disconnects",
+            "VPN drops during calls.",
+            confirmed=True,
+        )["ticket"]
+
+        handled, response, _ = await self.send("Close my open ticket")
+        self.assertTrue(handled)
+        self.assertIn(ticket["ticket_id"], response)
+        self.assertIn("Type YES", response)
+        self.assertEqual(database.get_ticket_status(ticket["ticket_id"])["status"], "open")
+
+        handled, response, _ = await self.send("Yes, close it")
+        self.assertTrue(handled)
+        self.assertIn("status closed", response)
+        self.assertEqual(
+            database.get_ticket_status(ticket["ticket_id"])["status"],
+            "closed",
+        )
+
+    async def test_close_my_open_ticket_asks_when_multiple_are_open(self) -> None:
+        first = create_ticket(
+            "VPN disconnects",
+            "VPN drops.",
+            confirmed=True,
+        )["ticket"]
+        second = create_ticket(
+            "Outlook does not sync",
+            "Messages remain in the Outbox.",
+            confirmed=True,
+        )["ticket"]
+
+        handled, response, _ = await self.send("Close my open ticket")
+        self.assertTrue(handled)
+        self.assertIn(first["ticket_id"], response)
+        self.assertIn(second["ticket_id"], response)
+        self.assertEqual((await self.pending_action())["phase"], "collect_ticket_id")
+        self.assertEqual(database.get_ticket_status(first["ticket_id"])["status"], "open")
+        self.assertEqual(database.get_ticket_status(second["ticket_id"])["status"], "open")
+
+    async def test_persistent_ticket_context_survives_a_new_adk_session(self) -> None:
+        ticket = create_ticket(
+            "VPN issue",
+            "VPN disconnects.",
+            confirmed=True,
+        )["ticket"]
+        await self.send(f"What is the status of ticket {ticket['ticket_id']}?")
+
+        new_service = InMemorySessionService()
+        new_session_id = "restarted-session"
+        await new_service.create_session(
+            app_name=APP_NAME,
+            user_id=USER_ID,
+            session_id=new_session_id,
+        )
+        handled, response, _ = await handle_natural_ticket_message(
+            new_service,
+            APP_NAME,
+            USER_ID,
+            new_session_id,
+            "Close this issue solved",
+        )
+
+        self.assertTrue(handled)
+        self.assertIn("status to resolved", response)
+        self.assertEqual(
+            database.get_ticket_status(ticket["ticket_id"])["status"],
+            "open",
+        )
+
+    async def test_pending_approval_is_isolated_to_its_adk_session(self) -> None:
+        await self.send("Create a ticket for my VPN issue")
+
+        other_session_id = "separate-session"
+        await self.session_service.create_session(
+            app_name=APP_NAME,
+            user_id=USER_ID,
+            session_id=other_session_id,
+        )
+        handled, _, _ = await handle_natural_ticket_message(
+            self.session_service,
+            APP_NAME,
+            USER_ID,
+            other_session_id,
+            "Yes, create it",
+        )
+
+        self.assertFalse(handled)
+        self.assertEqual(database.list_tickets(), [])
+
+    async def test_changed_approval_parameters_cannot_be_confirmed(self) -> None:
+        await self.send("Create a ticket for my VPN issue")
+        await self.send("VPN disconnects during meetings.")
+        session = await self.session_service.get_session(
+            app_name=APP_NAME,
+            user_id=USER_ID,
+            session_id=self.session_id,
+        )
+        action = session.state[PENDING_TICKET_ACTION_KEY]
+        self.assertEqual(
+            action["confirmation"]["payload"]["description"],
+            "VPN disconnects during meetings.",
+        )
+        action["description"] = "Changed after the confirmation prompt."
+        await self.session_service.append_event(
+            session,
+            Event(
+                id="tampered-action",
+                invocation_id="tampered-action",
+                author=troubleshooting_workflow.name,
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part(text="Action parameters changed.")],
+                ),
+                actions=EventActions(
+                    state_delta={PENDING_TICKET_ACTION_KEY: action}
+                ),
+            ),
+        )
+
+        handled, response, tool_name = await self.send("Yes, create it")
+
+        self.assertTrue(handled)
+        self.assertIsNone(tool_name)
+        self.assertIn("must be reviewed again", response)
+        self.assertEqual(database.list_tickets(), [])
 
 
 if __name__ == "__main__":

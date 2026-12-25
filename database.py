@@ -24,6 +24,27 @@ CREATE TABLE IF NOT EXISTS tickets (
 )
 """
 
+_CREATE_MEMORY_TABLE = """
+CREATE TABLE IF NOT EXISTS conversation_memory (
+    user_id TEXT PRIMARY KEY,
+    issue_summary TEXT,
+    last_ticket_id TEXT,
+    updated_at TEXT NOT NULL
+)
+"""
+MEMORY_ISSUE_SUMMARIES = {
+    "Laptop hardware support",
+    "VPN support",
+    "Windows support",
+    "Outlook support",
+    "Network connectivity support",
+    "Password and MFA support",
+    "Software installation support",
+    "GitHub access support",
+    "IT incident escalation support",
+    "General IT support",
+}
+
 
 @contextmanager
 def _connection(
@@ -36,6 +57,7 @@ def _connection(
     try:
         with connection:
             connection.execute(_CREATE_TABLE)
+            connection.execute(_CREATE_MEMORY_TABLE)
             yield connection
     finally:
         connection.close()
@@ -71,9 +93,81 @@ def _timestamp() -> str:
 
 
 def initialize_database(database_path: str | Path | None = None) -> None:
-    """Create the persistent tickets table if it does not exist."""
+    """Create the ticket and minimal conversation-memory tables if needed."""
     with _connection(database_path):
         pass
+
+
+def get_conversation_memory(
+    user_id: str,
+    *,
+    database_path: str | Path | None = None,
+) -> dict[str, str | None]:
+    """Return one user's minimal issue and ticket context."""
+    normalized_user_id = _required_text(user_id, "user_id", 120)
+    with _connection(database_path) as connection:
+        row = connection.execute(
+            "SELECT issue_summary, last_ticket_id FROM conversation_memory "
+            "WHERE user_id = ?",
+            (normalized_user_id,),
+        ).fetchone()
+    if row is None:
+        return {"issue_summary": None, "last_ticket_id": None}
+    return {
+        "issue_summary": row["issue_summary"],
+        "last_ticket_id": row["last_ticket_id"],
+    }
+
+
+def save_conversation_memory(
+    user_id: str,
+    *,
+    issue_summary: str | None = None,
+    last_ticket_id: str | None = None,
+    database_path: str | Path | None = None,
+) -> None:
+    """Persist only an allow-listed issue summary and/or validated ticket ID."""
+    normalized_user_id = _required_text(user_id, "user_id", 120)
+    if issue_summary is not None and issue_summary not in MEMORY_ISSUE_SUMMARIES:
+        raise ValueError("issue_summary must be a supported, non-sensitive category.")
+    normalized_ticket_id = _ticket_id(last_ticket_id) if last_ticket_id else None
+    if issue_summary is None and normalized_ticket_id is None:
+        raise ValueError("Provide an issue_summary or last_ticket_id.")
+
+    now = _timestamp()
+    with _connection(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO conversation_memory (
+                user_id, issue_summary, last_ticket_id, updated_at
+            ) VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                issue_summary = COALESCE(excluded.issue_summary, issue_summary),
+                last_ticket_id = COALESCE(excluded.last_ticket_id, last_ticket_id),
+                updated_at = excluded.updated_at
+            """,
+            (
+                normalized_user_id,
+                issue_summary,
+                normalized_ticket_id,
+                now,
+            ),
+        )
+
+
+def clear_issue_summary(
+    user_id: str,
+    *,
+    database_path: str | Path | None = None,
+) -> None:
+    """Clear the durable issue category while retaining ticket references."""
+    normalized_user_id = _required_text(user_id, "user_id", 120)
+    with _connection(database_path) as connection:
+        connection.execute(
+            "UPDATE conversation_memory SET issue_summary = NULL, updated_at = ? "
+            "WHERE user_id = ?",
+            (_timestamp(), normalized_user_id),
+        )
 
 
 def create_ticket(
@@ -188,5 +282,21 @@ def list_tickets(
         rows = connection.execute(
             "SELECT * FROM tickets ORDER BY created_at DESC, ticket_id DESC LIMIT ?",
             (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def find_tickets_by_status(
+    status: str,
+    *,
+    database_path: str | Path | None = None,
+) -> list[dict[str, str]]:
+    """Return all tickets with one status for unambiguous context lookups."""
+    normalized_status = _choice(status, "status", STATUSES)
+    with _connection(database_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM tickets WHERE status = ? "
+            "ORDER BY created_at DESC, ticket_id DESC",
+            (normalized_status,),
         ).fetchall()
     return [dict(row) for row in rows]

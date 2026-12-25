@@ -4,7 +4,7 @@ from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from typing import ClassVar
 
-from google.adk.agents import LoopAgent, ParallelAgent, SequentialAgent
+from google.adk.agents import LlmAgent, LoopAgent, ParallelAgent, SequentialAgent
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_request import LlmRequest
 from google.adk.models.llm_response import LlmResponse
@@ -12,15 +12,17 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
-from agent import root_agent
+from agent import root_agent, troubleshooting_workflow
 from agents.workflow import (
     APPROVED_KEY,
     CLASSIFICATION_KEY,
     CURRENT_REQUEST_KEY,
     DIAGNOSTIC_KEY,
     KNOWLEDGE_KEY,
+    NO_KB_EVIDENCE_RESPONSE,
     NOT_VALIDATED_RESPONSE,
     RESOLUTION_KEY,
+    SESSION_MEMORY_KEY,
     VALIDATION_KEY,
     WORKFLOW_STATE_KEYS,
     coordinator_agent,
@@ -34,6 +36,7 @@ from agents.workflow import (
     stop_loop_when_approved,
     validation_instructions,
     validation_outcome,
+    router_instructions,
     validation_agent,
     workflow_state_delta,
     knowledge_instructions,
@@ -87,14 +90,51 @@ class ScriptedLlm(BaseLlm):
         )
 
 
+class DelegatingLlm(BaseLlm):
+    model: str = "mock-router"
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse, None]:
+        if stream or not llm_request.contents:
+            raise AssertionError("Router received an invalid model request.")
+        yield LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[
+                    types.Part(
+                        function_call=types.FunctionCall(
+                            id="workflow-transfer",
+                            name="transfer_to_agent",
+                            args={"agent_name": troubleshooting_workflow.name},
+                        )
+                    )
+                ],
+            ),
+            usageMetadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=1,
+                candidates_token_count=1,
+                total_token_count=2,
+            ),
+            turn_complete=True,
+        )
+
+
 class WorkflowTests(unittest.TestCase):
     def test_root_uses_requested_native_workflow_structure(self) -> None:
-        self.assertIsInstance(root_agent, SequentialAgent)
-        self.assertEqual(root_agent.sub_agents[0], coordinator_agent)
+        self.assertIsInstance(root_agent, LlmAgent)
+        self.assertEqual(root_agent.sub_agents, [troubleshooting_workflow])
+        self.assertIn("delegate to agentdesk_workflow", router_instructions(
+            SimpleNamespace(state={CURRENT_REQUEST_KEY: "VPN issue"})
+        ))
+        self.assertIsInstance(troubleshooting_workflow, SequentialAgent)
+        self.assertEqual(troubleshooting_workflow.sub_agents[0], coordinator_agent)
         self.assertNotIn(get_ticket_status, coordinator_agent.tools)
         self.assertNotIn(list_tickets, coordinator_agent.tools)
 
-        parallel = root_agent.sub_agents[1]
+        parallel = troubleshooting_workflow.sub_agents[1]
         self.assertIsInstance(parallel, ParallelAgent)
         self.assertEqual(parallel.sub_agents, [knowledge_agent, diagnostic_agent])
         self.assertIn(retrieve_knowledge, knowledge_agent.tools)
@@ -117,14 +157,149 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn(get_ticket_status, agent_tools)
         self.assertNotIn(list_tickets, agent_tools)
 
-        loop = root_agent.sub_agents[2]
+        loop = troubleshooting_workflow.sub_agents[2]
         self.assertIsInstance(loop, LoopAgent)
         self.assertEqual(loop, resolution_validation_loop)
         self.assertEqual(loop.sub_agents, [resolution_agent, validation_agent])
         self.assertEqual(loop.max_iterations, 2)
 
+    def test_router_delegates_and_returns_only_validated_workflow_output(self) -> None:
+        workflow_agents = [
+            coordinator_agent,
+            knowledge_agent,
+            diagnostic_agent,
+            resolution_agent,
+            validation_agent,
+        ]
+        scripted_responses = [
+            ["VPN issue"],
+            ["RELEVANT: YES\nKB-009 supports reconnecting."],
+            ["Symptoms suggest a tunnel issue."],
+            ["Reconnect following KB-009."],
+            ["APPROVED\nEvidence and safety verified."],
+        ]
+        original_models = [agent.model for agent in workflow_agents]
+        original_router_model = root_agent.model
+        mocked_models = [
+            ScriptedLlm(agent_role=role, responses=responses)
+            for role, responses in zip(
+                ["coordinator", "knowledge", "diagnostic", "resolution", "validation"],
+                scripted_responses,
+            )
+        ]
+
+        async def run_router():
+            session_service = InMemorySessionService()
+            await session_service.create_session(
+                app_name="router_test",
+                user_id="test_user",
+                session_id="router_session",
+            )
+            runner = Runner(
+                agent=root_agent,
+                app_name="router_test",
+                session_service=session_service,
+            )
+            responses = []
+            async for event in runner.run_async(
+                user_id="test_user",
+                session_id="router_session",
+                new_message=types.Content(
+                    role="user",
+                    parts=[types.Part(text="VPN disconnects during meetings.")],
+                ),
+                state_delta=workflow_state_delta("VPN disconnects during meetings."),
+            ):
+                if event.is_final_response() and event.content:
+                    responses.append(
+                        (
+                            event.author,
+                            "".join(
+                                part.text
+                                for part in event.content.parts
+                                if part.text
+                            ),
+                        )
+                    )
+            return responses
+
+        try:
+            root_agent.model = DelegatingLlm()
+            for agent, mock_model in zip(workflow_agents, mocked_models):
+                agent.model = mock_model
+            ScriptedLlm.parallel_barrier = asyncio.Barrier(2)
+            result = asyncio.run(run_router())
+        finally:
+            ScriptedLlm.parallel_barrier = None
+            root_agent.model = original_router_model
+            for agent, original_model in zip(workflow_agents, original_models):
+                agent.model = original_model
+
+        workflow_responses = [
+            text
+            for author, text in result
+            if author == troubleshooting_workflow.name
+        ]
+        self.assertEqual(workflow_responses, ["Reconnect following KB-009."])
+        self.assertEqual(sum(len(model.responses) for model in mocked_models), 0)
+
+    def test_router_asks_for_clarification_when_no_agent_is_relevant(self) -> None:
+        original_model = root_agent.model
+
+        async def run_router():
+            session_service = InMemorySessionService()
+            await session_service.create_session(
+                app_name="clarification_test",
+                user_id="test_user",
+                session_id="clarification_session",
+            )
+            runner = Runner(
+                agent=root_agent,
+                app_name="clarification_test",
+                session_service=session_service,
+            )
+            responses = []
+            async for event in runner.run_async(
+                user_id="test_user",
+                session_id="clarification_session",
+                new_message=types.Content(
+                    role="user",
+                    parts=[types.Part(text="Can you help me?")],
+                ),
+                state_delta=workflow_state_delta("Can you help me?"),
+            ):
+                if (
+                    event.author == root_agent.name
+                    and event.is_final_response()
+                    and event.content
+                ):
+                    responses.append(
+                        "".join(part.text for part in event.content.parts if part.text)
+                    )
+            return responses
+
+        try:
+            root_agent.model = ScriptedLlm(
+                agent_role="router",
+                responses=["I need more context."],
+            )
+            result = asyncio.run(run_router())
+        finally:
+            root_agent.model = original_model
+
+        self.assertEqual(
+            result[-1],
+            (
+                "Could you describe the IT issue or the documented "
+                "procedure you need help with?"
+            ),
+        )
+
     def test_state_delta_clears_previous_results_and_sets_current_request(self) -> None:
-        state_delta = workflow_state_delta("VPN disconnects during meetings")
+        state_delta = workflow_state_delta(
+            "VPN disconnects during meetings",
+            session_memory="VPN support",
+        )
 
         self.assertEqual(
             state_delta[CURRENT_REQUEST_KEY],
@@ -133,6 +308,8 @@ class WorkflowTests(unittest.TestCase):
         for key in WORKFLOW_STATE_KEYS:
             if key != CURRENT_REQUEST_KEY:
                 self.assertEqual(state_delta[key], "")
+        self.assertEqual(state_delta[SESSION_MEMORY_KEY], "VPN support")
+        self.assertNotIn(SESSION_MEMORY_KEY, WORKFLOW_STATE_KEYS)
 
     def test_approval_requires_exact_marker_and_a_resolution(self) -> None:
         approved_state = {
@@ -161,7 +338,7 @@ class WorkflowTests(unittest.TestCase):
             state={
                 CURRENT_REQUEST_KEY: "Outlook will not sync",
                 CLASSIFICATION_KEY: "Outlook synchronization",
-                KNOWLEDGE_KEY: "KB-028: Outbox guidance",
+                KNOWLEDGE_KEY: "RELEVANT: YES\nKB-028: Outbox guidance",
                 DIAGNOSTIC_KEY: "The reported symptom suggests a sync issue.",
                 RESOLUTION_KEY: "Check connection status and retry.",
                 VALIDATION_KEY: "REJECTED\nAdd an escalation criterion.",
@@ -181,6 +358,26 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertIn(
             "reports that exact status",
+            validation_instructions(context),
+        )
+        self.assertIn(
+            "do not provide troubleshooting steps",
+            resolution_instructions(
+                SimpleNamespace(
+                    state={
+                        CURRENT_REQUEST_KEY: "VPN issue",
+                        KNOWLEDGE_KEY: (
+                            "RELEVANT: NO\nNo relevant article was found."
+                        ),
+                        DIAGNOSTIC_KEY: "",
+                        CLASSIFICATION_KEY: "VPN",
+                        VALIDATION_KEY: "",
+                    }
+                )
+            ),
+        )
+        self.assertIn(
+            "approve only a response",
             validation_instructions(context),
         )
         self.assertIn(
@@ -245,7 +442,7 @@ class WorkflowTests(unittest.TestCase):
                 VALIDATION_KEY: "APPROVED\nSafe and supported.",
                 RESOLUTION_KEY: "1. Follow KB-009 and reconnect.",
                 CLASSIFICATION_KEY: "VPN",
-                KNOWLEDGE_KEY: "KB-009",
+                KNOWLEDGE_KEY: "RELEVANT: YES\nKB-009: reconnect guidance",
                 DIAGNOSTIC_KEY: "Reported symptoms suggest a tunnel issue.",
             }
         )
@@ -258,6 +455,23 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertEqual(len(response.parts), 1)
 
+    def test_approved_resolution_without_relevant_kb_reference_is_abstained(self) -> None:
+        context = SimpleNamespace(
+            state={
+                APPROVED_KEY: "true",
+                VALIDATION_KEY: "APPROVED\nSafe and supported.",
+                RESOLUTION_KEY: "Use an invented company VPN reset procedure.",
+                KNOWLEDGE_KEY: (
+                    "RELEVANT: NO\nKB-099 is unrelated to the request."
+                ),
+            }
+        )
+
+        response = provide_final_response(context)
+
+        self.assertEqual(response.parts[0].text, NO_KB_EVIDENCE_RESPONSE)
+        self.assertNotIn("invented company VPN", response.parts[0].text)
+
     def test_mocked_runner_preserves_history_and_rejects_stale_results(self) -> None:
         agents = [
             coordinator_agent,
@@ -268,7 +482,10 @@ class WorkflowTests(unittest.TestCase):
         ]
         scripted_responses = [
             ["VPN", "Outlook"],
-            ["KB-009 applies.", "KB-028 applies."],
+            [
+                "RELEVANT: YES\nKB-009 applies.",
+                "RELEVANT: YES\nKB-028 applies.",
+            ],
             ["VPN tunnel symptoms.", "Outlook sync symptoms."],
             [
                 "First approved steps with KB-009.",
@@ -298,7 +515,7 @@ class WorkflowTests(unittest.TestCase):
                 session_id="test_session",
             )
             runner = Runner(
-                agent=root_agent,
+                agent=troubleshooting_workflow,
                 app_name="workflow_test",
                 session_service=session_service,
             )
@@ -329,7 +546,7 @@ class WorkflowTests(unittest.TestCase):
                     if trace and "Validation:" in trace:
                         validation_traces.append(trace)
                     if (
-                        event.author == root_agent.name
+                        event.author == troubleshooting_workflow.name
                         and event.is_final_response()
                         and event.content
                     ):
@@ -396,7 +613,7 @@ class WorkflowTests(unittest.TestCase):
                 [
                     event
                     for event in session.events
-                    if event.author == root_agent.name
+                    if event.author == troubleshooting_workflow.name
                     and event.is_final_response()
                 ]
             ),
