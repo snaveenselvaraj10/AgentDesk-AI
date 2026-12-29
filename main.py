@@ -5,6 +5,7 @@ import os
 import shlex
 import sqlite3
 import sys
+import time
 import uuid
 
 import httpx
@@ -25,6 +26,7 @@ from agents.routing import (
     route_intent,
 )
 from agents.workflow import (
+    MCP_TOOLSET,
     SESSION_EVENT_AUTHOR,
     SESSION_MEMORY_KEY,
     WORKFLOW_STATE_KEYS,
@@ -32,12 +34,16 @@ from agents.workflow import (
     workflow_state_delta,
 )
 import database
+from mcp_integration import (
+    READ_ONLY_MCP_TOOLS,
+    call_mcp_tool,
+    initialize_mcp_connections,
+    mcp_connection,
+    mcp_request,
+)
 from database import initialize_database
-from tools.diagnostic_tools import check_service_status, check_vpn_status
 from tools.ticket_tools import (
     create_ticket,
-    get_ticket_status,
-    list_tickets,
     update_ticket,
 )
 from tools.ticket_conversation import (
@@ -234,16 +240,17 @@ def _ticket_input(prompt: str) -> str | None:
         return None
 
 
-def diagnostic_answer(query: str) -> tuple[str, str]:
+async def mcp_diagnostic_answer(query: str) -> str:
     if "vpn" in query.lower():
-        name = "check_vpn_status"
+        result = await call_mcp_tool("check_vpn_status", {})
         label = "VPN status"
-        result = check_vpn_status()
     else:
         service_name = "Outlook" if "outlook" in query.lower() else "Network"
-        name = "check_service_status"
+        result = await call_mcp_tool(
+            "check_service_status",
+            {"service_name": service_name},
+        )
         label = f"{service_name} status"
-        result = check_service_status(service_name)
     status = result.get("status")
     details = result.get("message") or result.get("error")
     lines = [f"Simulated diagnostic: {label}"]
@@ -252,7 +259,7 @@ def diagnostic_answer(query: str) -> tuple[str, str]:
     if isinstance(details, str):
         lines.append(f"Details: {details}")
     lines.append("No real device, network, or service was checked.")
-    return name, "\n".join(lines)
+    return "\n".join(lines)
 
 
 async def append_terminal_turn(
@@ -330,8 +337,11 @@ def _create_ticket_interactively() -> None:
     _show_ticket_result("create_ticket", result)
 
 
-def _update_ticket_interactively(ticket_id: str) -> None:
-    current = get_ticket_status(ticket_id)
+async def _mcp_update_ticket_interactively(ticket_id: str) -> None:
+    current = await call_mcp_tool(
+        "get_ticket_status",
+        {"ticket_id": ticket_id},
+    )
     if not current.get("ok"):
         _show_ticket_result("get_ticket_status", current)
         return
@@ -356,10 +366,11 @@ def _update_ticket_interactively(ticket_id: str) -> None:
         priority=priority or None,
         confirmed=True,
     )
+    print("[trace] HITL-approved ticket write")
     _show_ticket_result("update_ticket", result)
 
 
-def handle_ticket_command(command_line: str) -> bool:
+async def handle_ticket_command(command_line: str) -> bool:
     """Handle a terminal ticket command without invoking the agent workflow."""
     try:
         parts = shlex.split(command_line)
@@ -384,14 +395,16 @@ def handle_ticket_command(command_line: str) -> bool:
         except ValueError:
             print("The ticket list limit must be a whole number.")
             return True
-        _show_ticket_result("list_tickets", list_tickets(limit))
+        result = await call_mcp_tool("list_tickets", {"limit": limit})
+        _show_ticket_result("list_tickets", result)
     elif command == "status" and len(parts) == 3:
-        _show_ticket_result("get_ticket_status", get_ticket_status(parts[2]))
+        result = await call_mcp_tool("get_ticket_status", {"ticket_id": parts[2]})
+        _show_ticket_result("get_ticket_status", result)
     elif command == "update" and len(parts) == 3:
-        _update_ticket_interactively(parts[2])
+        await _mcp_update_ticket_interactively(parts[2])
     elif command == "close" and len(parts) == 3:
         ticket_id = parts[2]
-        current = get_ticket_status(ticket_id)
+        current = await call_mcp_tool("get_ticket_status", {"ticket_id": ticket_id})
         if not current.get("ok"):
             _show_ticket_result("get_ticket_status", current)
         elif (
@@ -414,6 +427,11 @@ def handle_ticket_command(command_line: str) -> bool:
 async def chat() -> None:
     configure_debug_logging()
     initialize_database()
+    async with mcp_connection(MCP_TOOLSET) as ready:
+        await _chat_loop(ready)
+
+
+async def _chat_loop(mcp_ready: bool) -> None:
     session_service = InMemorySessionService()
     session_id = str(uuid.uuid4())
     await session_service.create_session(
@@ -421,12 +439,7 @@ async def chat() -> None:
         user_id=USER_ID,
         session_id=session_id,
     )
-    workflow_runner = Runner(
-        agent=troubleshooting_workflow,
-        app_name=APP_NAME,
-        session_service=session_service,
-    )
-    router_runner = Runner(
+    runner = Runner(
         agent=root_agent,
         app_name=APP_NAME,
         session_service=session_service,
@@ -465,7 +478,7 @@ async def chat() -> None:
                 session_service, APP_NAME, USER_ID, session_id
             ):
                 print("Pending natural-language ticket action cancelled.")
-            handle_ticket_command(user_input)
+            await handle_ticket_command(user_input)
             continue
         if not user_input:
             continue
@@ -501,9 +514,11 @@ async def chat() -> None:
             )
             if ticket_handled:
                 if ticket_tool:
-                    if ticket_tool == "find_tickets_by_status":
-                        print("[trace] SQLite lookup find_tickets_by_status completed")
-                    else:
+                    if ticket_tool not in {
+                        "find_tickets_by_status",
+                        "get_ticket_status",
+                        "list_tickets",
+                    }:
                         print(f"[trace] Ticket tool {ticket_tool} executed")
                 print(f"\nAssistant: {ticket_response}")
                 continue
@@ -520,8 +535,7 @@ async def chat() -> None:
                 )
 
             if route == ROUTE_DIAGNOSTIC:
-                tool_name, response = diagnostic_answer(user_input)
-                print(f"[trace] {TOOL_TRACE_LABELS[tool_name]}")
+                response = await mcp_diagnostic_answer(user_input)
                 await append_terminal_turn(
                     session_service,
                     session_id,
@@ -532,89 +546,98 @@ async def chat() -> None:
                 print(f"\nAssistant: {response}")
                 continue
 
+            if not mcp_ready:
+                mcp_ready = await initialize_mcp_connections(MCP_TOOLSET)
+                if not mcp_ready:
+                    print("MCP tools are unavailable. Please try again later.")
+                    continue
+
             message = types.Content(
                 role="user",
                 parts=[types.Part(text=user_input)],
             )
-            got_response = False
+            workflow_response = None
+            router_response = None
             loop_iteration = 0
             diagnostic_results = []
-            routed_final_responses = []
             router_delegated = False
-            runner = (
-                workflow_runner
-                if route == ROUTE_WORKFLOW
-                else router_runner
-            )
+            mcp_call_starts: dict[str, float] = {}
             workflow_attempted = True
-            active_agent = (
-                troubleshooting_workflow
-                if route == ROUTE_WORKFLOW
-                else root_agent
-            )
-            async for event in runner.run_async(
-                user_id=USER_ID,
-                session_id=session_id,
-                new_message=message,
-                state_delta=workflow_state_delta(
-                    user_input,
-                    session_memory=session_memory,
-                ),
-            ):
-                trace_message, loop_iteration, event_text = trace_agent_event(
-                    event,
-                    loop_iteration,
-                )
-                if trace_message:
-                    print(trace_message)
-
-                for function_call in event.get_function_calls():
-                    if function_call.name == "transfer_to_agent":
-                        arguments = function_call.args or {}
-                        target = arguments.get("agent_name")
-                        if isinstance(target, str):
-                            print(f"[trace] Intent router -> {target}")
-                            router_delegated = True
-                    trace_label = TOOL_TRACE_LABELS.get(function_call.name)
-                    if trace_label:
-                        print(f"[trace] {trace_label}")
-                for function_response in event.get_function_responses():
-                    diagnostic_result = diagnostic_result_text(
-                        function_response.name or "",
-                        function_response.response,
+            with mcp_request():
+                async for event in runner.run_async(
+                    user_id=USER_ID,
+                    session_id=session_id,
+                    new_message=message,
+                    state_delta=workflow_state_delta(
+                        user_input,
+                        session_memory=session_memory,
+                    ),
+                ):
+                    trace_message, loop_iteration, event_text = trace_agent_event(
+                        event,
+                        loop_iteration,
                     )
-                    if diagnostic_result:
-                        diagnostic_results.append(diagnostic_result)
+                    if trace_message:
+                        print(trace_message)
 
-                if route == ROUTE_CLASSIFY and (
-                    event.author
-                    in {root_agent.name, troubleshooting_workflow.name}
-                    and event.is_final_response()
-                ):
-                    if event_text:
-                        routed_final_responses.append(event_text)
-                elif (
-                    event.author == active_agent.name
-                    and event.is_final_response()
-                ):
-                    if event_text:
-                        response = include_simulated_diagnostics(
-                            event_text,
-                            diagnostic_results,
+                    for function_call in event.get_function_calls():
+                        if function_call.name in READ_ONLY_MCP_TOOLS:
+                            key = function_call.id or function_call.name
+                            mcp_call_starts[key] = time.perf_counter()
+                        if function_call.name == "transfer_to_agent":
+                            arguments = function_call.args or {}
+                            target = arguments.get("agent_name")
+                            if isinstance(target, str):
+                                print(f"[trace] Intent router -> {target}")
+                                router_delegated = True
+                        trace_label = TOOL_TRACE_LABELS.get(function_call.name)
+                        if trace_label:
+                            print(f"[trace] {trace_label}")
+                    for function_response in event.get_function_responses():
+                        tool_name = function_response.name or ""
+                        key = function_response.id or tool_name
+                        started = mcp_call_starts.pop(key, None)
+                        if started is not None:
+                            duration_ms = max(
+                                1,
+                                int((time.perf_counter() - started) * 1000),
+                            )
+                            response_result = function_response.response
+                            is_error = (
+                                isinstance(response_result, dict)
+                                and (
+                                    response_result.get("ok") is False
+                                    or response_result.get("retrieval_status") == "failure"
+                                    or response_result.get("status")
+                                    in {"timeout", "mcp_error"}
+                                )
+                            )
+                            outcome = "failed" if is_error else "completed"
+                            print(
+                                f"[trace] MCP -> {tool_name} {outcome} in "
+                                f"{duration_ms} ms"
+                            )
+                        diagnostic_result = diagnostic_result_text(
+                            tool_name,
+                            function_response.response,
                         )
-                        print(f"\nAssistant: {response}")
-                        got_response = True
+                        if diagnostic_result:
+                            diagnostic_results.append(diagnostic_result)
 
-            if route == ROUTE_CLASSIFY and routed_final_responses:
-                if not router_delegated:
-                    print("[trace] Intent router complete")
-                response = include_simulated_diagnostics(
-                    routed_final_responses[-1],
-                    diagnostic_results,
-                )
+                    if event_text and event.is_final_response():
+                        if event.author == troubleshooting_workflow.name:
+                            workflow_response = event_text
+                        elif event.author == root_agent.name and route == ROUTE_CLASSIFY:
+                            router_response = event_text
+
+            response = workflow_response
+            if not response and not router_delegated and router_response:
+                print("[trace] Intent router complete")
+                response = router_response
+            if response:
+                response = include_simulated_diagnostics(response, diagnostic_results)
                 print(f"\nAssistant: {response}")
-                got_response = True
-            if not got_response:
+            else:
                 await clear_failed_workflow_state(
                     session_service,
                     session_id,

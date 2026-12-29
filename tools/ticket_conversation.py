@@ -9,10 +9,9 @@ from google.genai import types
 
 import database
 from agents.workflow import SESSION_EVENT_AUTHOR
+from mcp_integration import call_mcp_tool
 from tools.ticket_tools import (
     create_ticket,
-    get_ticket_status,
-    list_tickets,
     update_ticket,
 )
 
@@ -467,7 +466,12 @@ async def handle_natural_ticket_message(
         and action.get("status") == "closed"
         and OPEN_TICKET_REFERENCE_PATTERN.search(user_text)
     ):
-        open_tickets = database.find_tickets_by_status("open")
+        ticket_list = await call_mcp_tool("list_tickets", {"limit": 100})
+        open_tickets = [
+            ticket
+            for ticket in ticket_list.get("tickets", [])
+            if isinstance(ticket, dict) and ticket.get("status") == "open"
+        ] if ticket_list.get("ok") else []
         if not open_tickets:
             response = "You do not have an open ticket in the local database."
             await _record_turn(
@@ -498,7 +502,8 @@ async def handle_natural_ticket_message(
         _store_confirmation(action)
 
     if action["action"] == "list":
-        response = _list_response(list_tickets())
+        ticket_list = await call_mcp_tool("list_tickets", {"limit": 25})
+        response = _list_response(ticket_list)
         await _record_turn(
             session_service, app_name, user_id, session_id,
             user_text, response, None,
@@ -506,7 +511,10 @@ async def handle_natural_ticket_message(
         return True, response, "list_tickets"
 
     if action["action"] == "status" and action["phase"] == "execute":
-        result = get_ticket_status(action["ticket_id"])
+        result = await call_mcp_tool(
+            "get_ticket_status",
+            {"ticket_id": action["ticket_id"]},
+        )
         response = _status_response(result)
         await _record_turn(
             session_service, app_name, user_id, session_id,
@@ -585,7 +593,10 @@ async def _continue_pending_action(
             )
             return True, response, None
         action["ticket_id"] = ticket_id
-        result = get_ticket_status(ticket_id)
+        result = await call_mcp_tool(
+            "get_ticket_status",
+            {"ticket_id": ticket_id},
+        )
         response = _status_response(result)
         await _record_turn(
             session_service, app_name, user_id, session_id,

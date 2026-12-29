@@ -200,8 +200,8 @@ class TicketConversationTests(unittest.IsolatedAsyncioTestCase):
         runner_class.return_value.run_async.assert_not_called()
         printed = "\n".join(str(call) for call in print_mock.call_args_list)
         self.assertIn(ticket_id, printed)
-        self.assertIn("Ticket tool list_tickets executed", printed)
-        self.assertIn("Ticket tool get_ticket_status executed", printed)
+        self.assertIn("[trace] MCP -> list_tickets", printed)
+        self.assertIn("[trace] MCP -> get_ticket_status", printed)
 
     async def test_natural_update_and_status_use_actual_database_values(self) -> None:
         created = create_ticket(

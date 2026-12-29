@@ -1,11 +1,12 @@
 import asyncio
+import json
 import unittest
 from collections.abc import AsyncGenerator
 from contextlib import redirect_stdout
 from io import StringIO
 from types import SimpleNamespace
 from typing import ClassVar
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from google.adk.agents import LlmAgent, LoopAgent, ParallelAgent, SequentialAgent
 from google.adk.models.base_llm import BaseLlm
@@ -16,6 +17,7 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from agent import root_agent, troubleshooting_workflow
+from agents.routing import ROUTE_KNOWLEDGE, ROUTE_WORKFLOW, route_intent
 from agents.workflow import (
     APPROVED_KEY,
     CLASSIFICATION_KEY,
@@ -25,8 +27,8 @@ from agents.workflow import (
     MODEL,
     NO_KB_EVIDENCE_RESPONSE,
     NOT_VALIDATED_RESPONSE,
-    RETRIEVED_KNOWLEDGE_KEY,
     RESOLUTION_KEY,
+    RETRIEVED_KEY,
     SESSION_MEMORY_KEY,
     VALIDATION_KEY,
     WORKFLOW_STATE_KEYS,
@@ -42,7 +44,6 @@ from agents.workflow import (
     validation_instructions,
     validation_outcome,
     router_instructions,
-    retrieve_knowledge_before_agent,
     validation_agent,
     workflow_state_delta,
     knowledge_instructions,
@@ -55,11 +56,20 @@ from main import (
     report_api_error,
     trace_agent_event,
 )
-from rag import retrieve_knowledge
-from tools.diagnostic_tools import check_service_status, check_vpn_status
+from tools.diagnostic_tools import check_vpn_status
+from agents.workflow import MCP_TOOLSET
+from mcp_integration import READ_ONLY_MCP_TOOLS, mcp_connection, mcp_request, run_workflow_tool
 from tools.ticket_tools import create_ticket as create_ticket_tool
 from tools.ticket_tools import get_ticket_status, list_tickets
 from tools.ticket_tools import update_ticket as update_ticket_tool
+
+
+def evidence(query, kb_id="KB-009"):
+    return {
+        "query": query,
+        "retrieval_status": "success",
+        "results": [{"metadata": {"kb_id": kb_id}, "distance": 0.34, "content": "Support steps"}],
+    }
 
 
 class ScriptedLlm(BaseLlm):
@@ -100,12 +110,14 @@ class ScriptedLlm(BaseLlm):
 
 class DelegatingLlm(BaseLlm):
     model: str = "mock-router"
+    calls: int = 0
 
     async def generate_content_async(
         self,
         llm_request: LlmRequest,
         stream: bool = False,
     ) -> AsyncGenerator[LlmResponse, None]:
+        self.calls += 1
         if stream or not llm_request.contents:
             raise AssertionError("Router received an invalid model request.")
         yield LlmResponse(
@@ -145,13 +157,12 @@ class WorkflowTests(unittest.TestCase):
         parallel = troubleshooting_workflow.sub_agents[1]
         self.assertIsInstance(parallel, ParallelAgent)
         self.assertEqual(parallel.sub_agents, [knowledge_agent, diagnostic_agent])
-        self.assertIn(retrieve_knowledge, knowledge_agent.tools)
-        self.assertIs(
-            knowledge_agent.before_agent_callback,
-            retrieve_knowledge_before_agent,
+        self.assertIn(MCP_TOOLSET, knowledge_agent.tools)
+        self.assertIn(MCP_TOOLSET, diagnostic_agent.tools)
+        self.assertEqual(
+            MCP_TOOLSET.tool_filter,
+            READ_ONLY_MCP_TOOLS,
         )
-        self.assertIn(check_vpn_status, diagnostic_agent.tools)
-        self.assertIn(check_service_status, diagnostic_agent.tools)
         self.assertEqual(diagnostic_agent.output_key, DIAGNOSTIC_KEY)
         agent_tools = [
             tool
@@ -196,29 +207,63 @@ class WorkflowTests(unittest.TestCase):
             )
         )
 
-    def test_knowledge_agent_retrieves_for_each_workflow_request(self) -> None:
-        query = "How do I install approved software?"
-        retrieval = {
-            "query": query,
-            "results": [{"metadata": {"kb_id": "KB-041"}, "distance": 0.4}],
-            "error": None,
-        }
-        context = SimpleNamespace(
-            state={CURRENT_REQUEST_KEY: query},
-        )
+    def test_vpn_and_installation_evidence_survives_mcp_and_validation(self) -> None:
+        async def verify(query, route, kb_id):
+            self.assertEqual(route_intent(query), route)
+            context = SimpleNamespace(state=workflow_state_delta(query))
+            tool = AsyncMock()
+            tool.name = "retrieve_knowledge"
+            # FastMCP 1.x sends the result as a JSON text block.
+            tool.run_async.return_value = {
+                "isError": False,
+                "content": [{"type": "text", "text": json.dumps(evidence(query, kb_id))}],
+            }
+            with patch.object(MCP_TOOLSET, "get_tools", return_value=[tool]):
+                async with mcp_connection(MCP_TOOLSET):
+                    with mcp_request():
+                        await knowledge_agent.before_agent_callback(context)
+                        repeated = await run_workflow_tool(tool, {"query": query}, None)
+                        self.assertEqual(repeated, context.state[RETRIEVED_KEY])
+            tool.run_async.assert_awaited_once_with(
+                args={"query": query, "top_k": 3}, tool_context=None
+            )
+            prompt = knowledge_instructions(context)
+            self.assertIn(kb_id, prompt)
+            self.assertIn("Support steps", prompt)
+            self.assertIn('"distance": 0.34', prompt)
+            context.state[KNOWLEDGE_KEY] = f"**RELEVANT: YES**\n{kb_id}: Support steps"
+            for instructions in (resolution_instructions, validation_instructions):
+                self.assertIn(f"Retrieved KB IDs: ['{kb_id}']", instructions(context))
+            context.state[RESOLUTION_KEY] = f"Follow {kb_id}."
+            context.state[VALIDATION_KEY] = "APPROVED"
+            context.state[APPROVED_KEY] = "true"
+            self.assertEqual(provide_final_response(context).parts[0].text, f"Follow {kb_id}.")
 
-        with patch(
-            "agents.workflow.retrieve_knowledge",
-            return_value=retrieval,
-        ) as retrieve:
-            retrieve_knowledge_before_agent(context)
+        for case in (
+            ("My VPN connection times out", ROUTE_WORKFLOW, "KB-008"),
+            ("How do I install Outlook?", ROUTE_KNOWLEDGE, "KB-041"),
+        ):
+            with self.subTest(query=case[0]):
+                asyncio.run(verify(*case))
 
-        retrieve.assert_called_once_with(query)
-        self.assertEqual(context.state[RETRIEVED_KNOWLEDGE_KEY], retrieval)
-        self.assertIn(
-            "Local retrieval results",
-            knowledge_instructions(context),
-        )
+    def test_unverified_or_stale_evidence_cannot_authorize_a_procedure(self) -> None:
+        query = "My VPN connection times out"
+        for result in (
+            evidence("previous request", "KB-008"),
+            evidence(query, "KB-041"),
+            {"query": query, "retrieval_status": "empty", "results": []},
+            {"query": query, "retrieval_status": "failure", "results": []},
+        ):
+            state = {
+                CURRENT_REQUEST_KEY: query,
+                RETRIEVED_KEY: result,
+                KNOWLEDGE_KEY: "RELEVANT: YES\nKB-008",
+                APPROVED_KEY: "true",
+                VALIDATION_KEY: "APPROVED",
+                RESOLUTION_KEY: "Follow KB-008.",
+            }
+            answer = provide_final_response(SimpleNamespace(state=state))
+            self.assertEqual(answer.parts[0].text, NO_KB_EVIDENCE_RESPONSE)
 
     def test_terminal_api_errors_are_concise_and_debug_logs_keep_details(self) -> None:
         for code, message in (
@@ -241,7 +286,7 @@ class WorkflowTests(unittest.TestCase):
             exc_info=True,
         )
 
-    def test_router_delegates_and_returns_only_validated_workflow_output(self) -> None:
+    def test_delegated_repeat_and_direct_request_share_one_agent_tree(self) -> None:
         workflow_agents = [
             coordinator_agent,
             knowledge_agent,
@@ -259,7 +304,7 @@ class WorkflowTests(unittest.TestCase):
         original_models = [agent.model for agent in workflow_agents]
         original_router_model = root_agent.model
         mocked_models = [
-            ScriptedLlm(agent_role=role, responses=responses)
+            ScriptedLlm(agent_role=role, responses=responses * 3)
             for role, responses in zip(
                 ["coordinator", "knowledge", "diagnostic", "resolution", "validation"],
                 scripted_responses,
@@ -279,26 +324,35 @@ class WorkflowTests(unittest.TestCase):
                 session_service=session_service,
             )
             responses = []
-            async for event in runner.run_async(
-                user_id="test_user",
-                session_id="router_session",
-                new_message=types.Content(
-                    role="user",
-                    parts=[types.Part(text="VPN disconnects during meetings.")],
-                ),
-                state_delta=workflow_state_delta("VPN disconnects during meetings."),
-            ):
-                if event.is_final_response() and event.content:
-                    responses.append(
-                        (
-                            event.author,
-                            "".join(
-                                part.text
-                                for part in event.content.parts
-                                if part.text
-                            ),
+            query_text = "VPN loses its connection during meetings"
+            for query in (query_text, query_text, "VPN disconnects during meetings."):
+                async for event in runner.run_async(
+                    user_id="test_user",
+                    session_id="router_session",
+                    new_message=types.Content(
+                        role="user",
+                        parts=[types.Part(text=query)],
+                    ),
+                    state_delta=workflow_state_delta(query),
+                ):
+                    if event.is_final_response() and event.content:
+                        responses.append(
+                            (
+                                event.author,
+                                "".join(
+                                    part.text
+                                    for part in event.content.parts
+                                    if part.text
+                                ),
+                            )
                         )
-                    )
+            session = await session_service.get_session(
+                app_name="router_test", user_id="test_user", session_id="router_session"
+            )
+            for event in session.events:
+                if event.author != "user":
+                    self.assertIsNotNone(root_agent.find_agent(event.author))
+            self.assertEqual(root_agent.model.calls, 1)
             return responses
 
         try:
@@ -306,12 +360,12 @@ class WorkflowTests(unittest.TestCase):
             for agent, mock_model in zip(workflow_agents, mocked_models):
                 agent.model = mock_model
             ScriptedLlm.parallel_barrier = asyncio.Barrier(2)
-            with patch(
-                "agents.workflow.retrieve_knowledge",
-                return_value={"query": "", "results": [], "error": None},
-            ) as retrieve:
+            with (
+                patch.object(MCP_TOOLSET, "get_tools", return_value=[]),
+                patch("agents.workflow.call_mcp_tool",
+                      side_effect=lambda name, args: evidence(args["query"])),
+            ):
                 result = asyncio.run(run_router())
-            retrieve.assert_called_once_with("VPN disconnects during meetings.")
         finally:
             ScriptedLlm.parallel_barrier = None
             root_agent.model = original_router_model
@@ -323,7 +377,7 @@ class WorkflowTests(unittest.TestCase):
             for author, text in result
             if author == troubleshooting_workflow.name
         ]
-        self.assertEqual(workflow_responses, ["Reconnect following KB-009."])
+        self.assertEqual(workflow_responses, ["Reconnect following KB-009."] * 3)
         self.assertEqual(sum(len(model.responses) for model in mocked_models), 0)
 
     def test_router_asks_for_clarification_when_no_agent_is_relevant(self) -> None:
@@ -525,6 +579,8 @@ class WorkflowTests(unittest.TestCase):
                 VALIDATION_KEY: "APPROVED\nSafe and supported.",
                 RESOLUTION_KEY: "1. Follow KB-009 and reconnect.",
                 CLASSIFICATION_KEY: "VPN",
+                CURRENT_REQUEST_KEY: "VPN issue",
+                RETRIEVED_KEY: evidence("VPN issue"),
                 KNOWLEDGE_KEY: "RELEVANT: YES\nKB-009: reconnect guidance",
                 DIAGNOSTIC_KEY: "Reported symptoms suggest a tunnel issue.",
             }
@@ -655,14 +711,12 @@ class WorkflowTests(unittest.TestCase):
             ScriptedLlm.parallel_arrivals = 0
             for agent, mock_model in zip(agents, mock_models):
                 agent.model = mock_model
-            with patch(
-                "agents.workflow.retrieve_knowledge",
-                return_value={"query": "", "results": [], "error": None},
-            ) as retrieve:
-                final_responses, validation_traces, session = asyncio.run(
-                    run_two_turns()
-                )
-            self.assertEqual(retrieve.call_count, 2)
+            with (
+                patch.object(MCP_TOOLSET, "get_tools", return_value=[]),
+                patch("agents.workflow.call_mcp_tool",
+                      side_effect=lambda name, args: evidence(args["query"])),
+            ):
+                final_responses, validation_traces, session = asyncio.run(run_two_turns())
         finally:
             ScriptedLlm.parallel_barrier = None
             for agent, original_model in zip(agents, original_models):

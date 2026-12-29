@@ -1,3 +1,4 @@
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -232,7 +233,7 @@ class DatabaseTests(unittest.TestCase):
             ) as create_mock,
             patch("main.Runner") as runner_mock,
         ):
-            handled = main.handle_ticket_command("/ticket create")
+            handled = asyncio.run(main.handle_ticket_command("/ticket create"))
 
         self.assertTrue(handled)
         create_mock.assert_called_once_with(
@@ -257,13 +258,13 @@ class DatabaseTests(unittest.TestCase):
             ),
             patch("main.create_ticket") as create_mock,
             patch(
-                "main.get_ticket_status",
+                "main.call_mcp_tool",
                 return_value={"ok": True, "ticket": {"ticket_id": TICKET_ID}},
             ),
             patch("main.update_ticket") as update_mock,
         ):
-            main.handle_ticket_command("/ticket create")
-            main.handle_ticket_command(f"/ticket close {TICKET_ID}")
+            asyncio.run(main.handle_ticket_command("/ticket create"))
+            asyncio.run(main.handle_ticket_command(f"/ticket close {TICKET_ID}"))
 
         create_mock.assert_not_called()
         update_mock.assert_not_called()
@@ -272,7 +273,7 @@ class DatabaseTests(unittest.TestCase):
         with (
             patch("builtins.input", return_value="YES"),
             patch(
-                "main.get_ticket_status",
+                "main.call_mcp_tool",
                 return_value={"ok": True, "ticket": {"ticket_id": TICKET_ID}},
             ),
             patch(
@@ -280,7 +281,7 @@ class DatabaseTests(unittest.TestCase):
                 return_value={"ok": True, "action": "updated"},
             ) as update_mock,
         ):
-            main.handle_ticket_command(f"/ticket close {TICKET_ID}")
+            asyncio.run(main.handle_ticket_command(f"/ticket close {TICKET_ID}"))
 
         update_mock.assert_called_once_with(
             TICKET_ID,
@@ -315,7 +316,7 @@ class DatabaseTests(unittest.TestCase):
     def test_closing_an_already_closed_ticket_does_not_repeat_write(self) -> None:
         with (
             patch(
-                "main.get_ticket_status",
+                "main.call_mcp_tool",
                 return_value={
                     "ok": True,
                     "ticket": {"ticket_id": TICKET_ID, "status": "closed"},
@@ -324,7 +325,7 @@ class DatabaseTests(unittest.TestCase):
             patch("main.update_ticket") as update_mock,
             patch("builtins.input") as input_mock,
         ):
-            main.handle_ticket_command(f"/ticket close {TICKET_ID}")
+            asyncio.run(main.handle_ticket_command(f"/ticket close {TICKET_ID}"))
 
         update_mock.assert_not_called()
         input_mock.assert_not_called()

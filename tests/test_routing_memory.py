@@ -84,13 +84,12 @@ class RoutingMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             database_path = Path(temp_dir) / "memory.sqlite3"
             workflow_runner = FakeRunner()
-            router_runner = FakeRunner()
             with (
                 patch.object(database, "DATABASE_PATH", database_path),
                 patch("main.initialize_database"),
                 patch(
                     "main.Runner",
-                    side_effect=[workflow_runner, router_runner],
+                    return_value=workflow_runner,
                 ),
                 patch(
                     "builtins.input",
@@ -104,7 +103,6 @@ class RoutingMemoryTests(unittest.TestCase):
                 asyncio.run(main.chat())
 
             self.assertEqual(workflow_runner.calls, 1)
-            self.assertEqual(router_runner.calls, 0)
             printed = "\n".join(str(call) for call in print_mock.call_args_list)
             self.assertIn("Validated steps citing KB-009.", printed)
             self.assertNotIn("Relevant fictional IT support documentation", printed)
@@ -141,7 +139,7 @@ class RoutingMemoryTests(unittest.TestCase):
                 patch("main.initialize_database"),
                 patch("main.Runner") as runner_class,
                 patch(
-                    "main.check_vpn_status",
+                    "main.call_mcp_tool",
                     return_value={
                         "ok": True,
                         "simulated": True,
@@ -170,7 +168,7 @@ class RoutingMemoryTests(unittest.TestCase):
             ]
             self.assertEqual(len(trace_calls), 1)
             self.assertEqual(len(assistant_calls), 1)
-            self.assertIn("SIMULATED", trace_calls[0].args[0])
+            self.assertIn("MCP server", trace_calls[0].args[0])
             self.assertIn("Status: not_checked", assistant_calls[0].args[0])
             self.assertNotIn("[trace]", assistant_calls[0].args[0])
             self.assertNotIn(
@@ -201,7 +199,7 @@ class RoutingMemoryTests(unittest.TestCase):
             with (
                 patch.object(database, "DATABASE_PATH", database_path),
                 patch("main.initialize_database"),
-                patch("main.Runner", side_effect=[FakeRunner(), FakeRunner()]),
+                patch("main.Runner", return_value=FakeRunner()),
                 patch("main.route_intent", return_value=ROUTE_CLASSIFY),
                 patch(
                     "builtins.input",
@@ -367,7 +365,7 @@ class RoutingMemoryTests(unittest.TestCase):
                 patch("main.InMemorySessionService", return_value=session_service),
                 patch(
                     "main.Runner",
-                    side_effect=[workflow_runner, FailingRunner()],
+                    return_value=workflow_runner,
                 ),
                 patch("main.errors.APIError", TestAPIError),
                 patch(

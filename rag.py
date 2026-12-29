@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import os
 import re
-from functools import lru_cache
 from pathlib import Path
+from threading import Lock
 from typing import TYPE_CHECKING, Any
-
-import chromadb
 
 if TYPE_CHECKING:
     from sentence_transformers import SentenceTransformer
@@ -17,6 +15,8 @@ COLLECTION_NAME = "it_support_kb"
 EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 MODEL_CACHE_PATH = PROJECT_ROOT / ".model_cache"
 EMBEDDING_BATCH_SIZE = 8
+EMBEDDING_MODEL_LOCK = Lock()
+_embedding_model: SentenceTransformer | None = None
 # Local relevant samples scored at or below 0.64; unrelated samples exceeded 0.72.
 MAX_COSINE_DISTANCE = 0.65
 _INSTALLATION_QUERY_PATTERN = re.compile(
@@ -32,16 +32,20 @@ os.environ.setdefault("HF_HOME", str(MODEL_CACHE_PATH))
 os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", str(MODEL_CACHE_PATH))
 
 
-@lru_cache(maxsize=1)
 def get_embedding_model() -> SentenceTransformer:
     """Create the shared CPU embedding model on first use."""
-    from sentence_transformers import SentenceTransformer
+    global _embedding_model
+    if _embedding_model is None:
+        with EMBEDDING_MODEL_LOCK:
+            if _embedding_model is None:
+                from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(
-        EMBEDDING_MODEL_NAME,
-        device="cpu",
-        cache_folder=str(MODEL_CACHE_PATH),
-    )
+                _embedding_model = SentenceTransformer(
+                    EMBEDDING_MODEL_NAME,
+                    device="cpu",
+                    cache_folder=str(MODEL_CACHE_PATH),
+                )
+    return _embedding_model
 
 
 def retrieve_knowledge(query: str, top_k: int = 3) -> dict[str, Any]:
@@ -66,6 +70,8 @@ def retrieve_knowledge(query: str, top_k: int = 3) -> dict[str, Any]:
             "results": [],
             "error": "The knowledge base is missing. Run python ingest.py first.",
         }
+
+    import chromadb
 
     with chromadb.PersistentClient(path=str(CHROMA_PATH)) as client:
         collection_names = {collection.name for collection in client.list_collections()}

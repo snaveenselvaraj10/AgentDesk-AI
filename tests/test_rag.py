@@ -79,6 +79,20 @@ class RagTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_embedding_model_is_constructed_once(self) -> None:
+        rag._embedding_model = None
+        fake_model = object()
+        with patch(
+            "sentence_transformers.SentenceTransformer",
+            return_value=fake_model,
+        ) as constructor:
+            first = rag.get_embedding_model()
+            second = rag.get_embedding_model()
+
+        self.assertIs(first, fake_model)
+        self.assertIs(second, fake_model)
+        constructor.assert_called_once()
+
     def test_loads_articles_and_preserves_metadata(self) -> None:
         documents = load_knowledge_documents(KB_PATH)
 

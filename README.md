@@ -1,4 +1,5 @@
-# AgentDesk AI — Phase 5: Conditional Routing, Memory, and Approval
+# AgentDesk AI - Phase 6 MCP integration
+
 
 [![CI](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml)
 
@@ -17,42 +18,48 @@ data/it_support_kb.txt
     -> native ChromaDB PersistentClient (cosine distance, chroma_db/)
 
 Chat:
-Terminal -> ticket intent/approval controller -> SQLite (ticket actions)
-         -> deterministic intent routing
-              -> direct greeting or simulated diagnostic
-              -> validated RAG troubleshooting workflow
-              -> ADK intent router -> delegated SequentialAgent
-                           -> Coordinator
-                           -> ParallelAgent: Knowledge + Diagnostic
-                           -> LoopAgent (max 2): Resolution + Validation
-                           -> validated response -> terminal
-         -> SQLite minimal memory (issue category, last ticket ID)
+Terminal -> ticket controller -> explicit confirmation -> local SQLite writes
+         -> greetings, simulated checks and ticket reads bypass Gemini
+         -> one ADK Runner rooted at agentdesk_router
+              -> deterministic transfer or Gemini intent classification
+              -> agentdesk_workflow (SequentialAgent)
+                   -> Coordinator
+                   -> ParallelAgent (Knowledge + Diagnostic)
+                   -> LoopAgent (Resolution + Validation, at most two passes)
+                   -> validated answer, abstention or escalation
 
-Knowledge -> retrieve_knowledge function tool
-          -> local ChromaDB + cached CPU embeddings
-All LlmAgents -> Gemini Developer API
+Terminal reads + workflow tools -> ADK McpToolset -> local FastMCP over STDIO
+    -> retrieve_knowledge -> persistent Chroma + cached CPU embeddings
+    -> check_vpn_status / check_service_status -> simulated diagnostics
+    -> get_ticket_status / list_tickets -> local SQLite reads
 ```
 
-Ingestion is run explicitly, not on application startup. Documentation
-questions use the Knowledge agent and local retrieval, followed by Resolution
-and Validation; raw KB articles are not returned directly. If no relevant KB
-evidence is identified, the application returns a fixed abstention instead of
-an unsupported procedure. Greetings are handled deterministically without
-Gemini. Explicit diagnostic checks use only simulated tools. Ticket queries
-and mutations use the terminal controller and SQLite. Ambiguous requests go to
-a Gemini intent router, which can delegate issues and company-specific
-procedures to the existing workflow. Each workflow request clears its output
-keys. The Knowledge agent's before-agent callback runs the local retrieval
-before its Gemini call and adds the results to workflow state. The final
-troubleshooting proposal is displayed only after
-Validation approves it. `InMemorySessionService` preserves conversation
-history within a session. SQLite stores only an allow-listed issue category
-and the last ticket ID, never a copied conversation transcript. `reset` clears
-the current session and durable issue category while retaining the last ticket
-reference; pending approvals are session-only and are discarded on reset or
-process restart. Terminal-generated assistant events use the workflow's
-registered agent identity, which is shared by the direct and delegated runner
-paths and avoids storing unrecognized `agentdesk_router` events.
+## MCP architecture
+
+The CLI discovers five read-only tools before accepting input. ADK starts
+`mcp_server.py` using the current Python interpreter and absolute project and
+database paths. Terminal reads and both parallel agents share the toolset and
+its STDIO connection. Logs go to stderr. The chat closes the toolset on the
+same event loop on exit, EOF or interruption. Standalone reads outside chat
+own and close their connection. Ticket creation, updates and closure always
+stay behind the terminal's human approval checks.
+
+On Windows the server initializes SciPy linear algebra before opening STDIO
+to avoid a native library import stall during the first search. Run ingestion
+explicitly before retrieval. The MCP process uses the local
+model cache offline and loads the CPU embedding model on first search.
+Within one workflow request, identical retrieval arguments share one result,
+including concurrent calls and omitted versus explicit default `top_k=3`.
+The cache expires at the end of the turn. A later request searches again.
+Retrieval distinguishes failure, no matches and successful matches.
+
+The router and workflow share one agent tree and session. Clear requests and
+an exact repeat of the last evidence-backed, approved query transfer directly
+without a router model call. Ambiguous requests use Gemini classification.
+Each transfer runs the workflow again with fresh output keys. The terminal
+prefers the workflow's gated answer over router text. Reset clears session
+history, pending confirmations and the issue category, retaining the last
+ticket reference.
 
 ## Phase 3–5 workflows
 
@@ -84,7 +91,7 @@ The generated `data/tickets.db` file is excluded by the existing `*.db`
 `.gitignore` rule.
 
 The terminal controller calls the read-only `get_ticket_status` and
-`list_tickets` functions directly for natural-language ticket queries. These
+`list_tickets` tools over MCP for natural-language ticket queries. These
 requests bypass the workflow, RAG, diagnostics, and Gemini; the Coordinator
 does not receive ticket tools for unrelated requests.
 The Diagnostic agent has `check_vpn_status` and `check_service_status`; these
@@ -238,6 +245,16 @@ Start the terminal workflow assistant:
 python main.py
 ```
 
+The terminal starts the local MCP server through the
+ADK `McpToolset`. To verify the MCP server directly:
+
+```powershell
+python mcp_server.py
+```
+
+This is normally left running by an MCP-compatible host or started by the
+terminal workflow; direct execution uses the STDIO protocol and waits for input.
+
 Gemini 429 and 503 responses use the ADK/GenAI SDK's bounded retry policy:
 two attempts total (one retry) for those statuses and transient transport
 failures. The application does not replay the workflow, avoiding duplicate
@@ -261,6 +278,14 @@ Example questions:
 - “How do I install Outlook?” — the managed-catalog procedure is in `KB-041`;
   the KB does not list product-specific approval or availability.
 
+Before Knowledge runs, its callback sends the original request to MCP with
+`top_k=3`. The parsed articles and cosine distances are scoped to that ADK
+invocation. Resolution and Validation receive the retrieved IDs alongside the
+Knowledge findings. The final gate checks that cited Knowledge IDs came from
+the current search. VPN timeouts enter troubleshooting directly. A failure
+while connecting (KB-007) and a drop after connection (KB-008) have different
+guidance, so the answer may need to distinguish them.
+
 The Knowledge agent marks evidence as `RELEVANT: YES` only when a retrieved
 article directly supports the request, otherwise `RELEVANT: NO`. Resolution
 and Validation use that assessment, and the final-response gate abstains unless
@@ -282,7 +307,7 @@ Run tests and basic checks from the project root:
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m py_compile agent.py main.py rag.py ingest.py agents\__init__.py agents\workflow.py agents\routing.py database.py tools\__init__.py tools\ticket_tools.py tools\diagnostic_tools.py tools\ticket_conversation.py tests\test_rag.py tests\test_workflow.py tests\test_database.py tests\test_ticket_conversation.py tests\test_routing_memory.py
+python -m py_compile agent.py main.py rag.py ingest.py mcp_server.py mcp_integration.py agents\__init__.py agents\workflow.py agents\routing.py database.py tools\__init__.py tools\ticket_tools.py tools\diagnostic_tools.py tools\ticket_conversation.py tests\test_rag.py tests\test_workflow.py tests\test_database.py tests\test_ticket_conversation.py tests\test_routing_memory.py tests\test_mcp.py
 python -m pip check
 ```
 
@@ -292,6 +317,8 @@ Workflow tests verify Knowledge and Diagnostic overlap, shared state,
 per-request state clearing, validation outcomes, early exit, and the two-pass
 limit. Ticket tests use temporary SQLite files and verify confirmation gates,
 single execution, parameterized data, and simulated-only diagnostics.
+MCP tests exercise real local STDIO discovery, connection reuse and child
+exit, plus simulated timeout and concurrent retrieval cases.
 
 **Local model smoke check:** Ingestion stored all 50 articles as 50 chunks.
 An actual local query for an unexpected MFA approval returned `KB-039` as its
@@ -326,11 +353,24 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   `context_cache_config` path has not been verified as compatible with this
   Gemini Developer API/free-tier setup and free of additional cost. No cache
   configuration or paid service is enabled.
+- Phase 6 pins MCP SDK `>=1.24,<2` because MCP 2.x renamed FastMCP to
+  MCPServer and is incompatible with this FastMCP-based local server/ADK
+  integration. Ticket writes are never exposed over MCP.
 - Knowledge and troubleshooting workflows require a valid API key, network
   access, and available model quota. Embeddings and Chroma retrieval remain
   local, but Knowledge/Resolution/Validation use Gemini.
 - Natural-language ticket intent recognition uses deterministic wording
   patterns; use the `/ticket` shortcuts if a request is not recognized.
+- MCP runs locally for one terminal session. Discovery and ordinary calls
+  have a 60-second application timeout. Retrieval has 120 seconds for cold
+  CPU loading. Terminal reads retry failed discovery once. A timeout stops
+  the caller waiting, but CPU work already running may continue in the
+  subprocess. The MCP SDK can terminate a child that exceeds its two-second
+  shutdown grace period. Missing model files or a missing index require manual
+  ingestion.
+- Only identical arguments within a turn are deduplicated. Reworded queries
+  or different result limits run separate searches. A new process reloads
+  the embedding model.
 
 ## Project files
 
@@ -341,6 +381,11 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   gating.
 - `agents/routing.py`: deterministic low-cost route and fixed memory-category
   selection.
+- `mcp_server.py`: local FastMCP STDIO server exposing only RAG, simulated
+  diagnostic, and read-only ticket tools.
+- `mcp_integration.py`: ADK `McpToolset` construction with the current
+  interpreter, absolute server/database paths, filtered read-only tools, and
+  STDERR logging.
 - `main.py`: terminal chat, session persistence, actual event traces, reset/
   exit, deterministic greeting/diagnostic paths, ticket approval, slash-command
   shortcuts, and API error handling.
