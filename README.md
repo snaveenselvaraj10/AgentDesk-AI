@@ -1,6 +1,7 @@
 # AgentDesk AI
 
 [![CI](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml)
+
 [Changelog](CHANGELOG.md) · [v1.0.0 release notes](RELEASE_NOTES.md)
 
 A Python service desk simulator that demonstrates how to combine retrieval, multi-agent troubleshooting and human approval. Try ticket handling and simulated checks locally without an API key. Optional Gemini processing adds evidence-backed troubleshooting.
@@ -63,25 +64,25 @@ CLI shortcuts include `/ticket create`, `/ticket list [limit]`, `/ticket status 
 
 ```mermaid
 flowchart LR
-    UI[Streamlit] --> Worker[Serialized async worker]
-    Worker --> Turn[Shared turn handler]
-    CLI[Terminal] --> Turn
-    Turn --> ADK[Google ADK Runner]
-    ADK --> Gemini[Optional Gemini inference]
-    Turn --> Ticket[Ticket controller]
-    Ticket --> Approval{Human approval}
-    Approval -->|Confirmed| DB[(SQLite tickets)]
-    Turn --> Memory[(SQLite category and last ticket ID)]
-    ADK --> Client[ADK MCP toolset]
-    Ticket -->|Reads| Client
-    Turn -->|Simulated checks| Client
-    Client -->|Local STDIO| Server[FastMCP]
-    Server --> DB
-    Server --> Checks[Simulated diagnostics]
-    Server --> RAG[CPU retrieval]
-    RAG --> Index[(Chroma)]
-    KB[50 fictional articles] --> Ingest[Manual ingestion]
-    Ingest --> Index
+    arch1["Streamlit"] --> arch2["Serialized async worker"]
+    arch2 --> arch3["Shared turn handler"]
+    arch4["Terminal"] --> arch3
+    arch3 --> arch5["Google ADK Runner"]
+    arch5 --> arch6["Optional Gemini inference"]
+    arch3 --> arch7["Ticket controller"]
+    arch7 --> arch8{"Human approval"}
+    arch8 -->|"Confirmed"| arch9[("SQLite tickets")]
+    arch3 --> arch10[("SQLite category and last ticket ID")]
+    arch5 --> arch11["ADK MCP toolset"]
+    arch7 -->|"Reads"| arch11
+    arch3 -->|"Simulated checks"| arch11
+    arch11 -->|"Local STDIO"| arch12["FastMCP"]
+    arch12 -->|"Read only"| arch9
+    arch12 --> arch13["Simulated diagnostics"]
+    arch12 --> arch14["CPU retrieval"]
+    arch14 --> arch15[("Chroma")]
+    arch16["50 fictional articles"] --> arch17["Manual ingestion"]
+    arch17 --> arch15
 ```
 
 | Component | Responsibility |
@@ -97,22 +98,22 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    Q[User message] --> Route{Route}
-    Route -->|Greeting, tickets or explicit check| Local[Local handler]
-    Route -->|Ambiguous| Intent[Gemini intent router]
-    Intent -->|Unclear| Ask[Ask for clarification]
-    Intent -->|Delegate| C[Coordinator]
-    Route -->|Clear issue or verified repeat| C
-    C --> K[Knowledge and retrieval]
-    C --> D[Diagnostic analysis]
-    K --> R[Resolution]
-    D --> R
-    R --> V{Validation}
-    V -->|Rejected on first pass| R
-    V -->|Still rejected| E[Escalate]
-    V -->|Approved| Gate{Current relevant citations}
-    Gate -->|Yes| Answer[Present resolution]
-    Gate -->|No| Abstain[Abstain]
+    step1["User message"] --> step2{"Route"}
+    step2 -->|"Greeting, tickets or explicit check"| step3["Local handler"]
+    step2 -->|"Ambiguous"| step4["Gemini intent router"]
+    step4 -->|"Unclear"| step5["Ask for clarification"]
+    step4 -->|"Delegate"| step6["Coordinator"]
+    step2 -->|"Clear issue or verified repeat"| step6
+    step6 --> step7["Knowledge and retrieval"]
+    step6 --> step8["Diagnostic analysis"]
+    step7 --> step9["Resolution"]
+    step8 --> step9
+    step9 --> step10{"Validation"}
+    step10 -->|"Rejected on first pass"| step9
+    step10 -->|"Still rejected"| step11["Escalate"]
+    step10 -->|"Approved"| step12{"Current relevant citations"}
+    step12 -->|"Yes"| step13["Present resolution"]
+    step12 -->|"No"| step14["Abstain"]
 ```
 
 The agent path requires Gemini. The two parallel agents share one request. Validation can end the loop early or request a second draft. A model approval applies only to the proposed answer. **Only the user can authorize a ticket write.**
