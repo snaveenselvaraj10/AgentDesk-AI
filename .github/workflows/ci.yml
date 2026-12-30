@@ -46,7 +46,7 @@ jobs:
           tests/test_rag.py tests/test_workflow.py tests/test_database.py
           tests/test_mcp.py tests/test_routing_memory.py
           tests/test_ticket_conversation.py
-          tests/test_ticket_conversation.py
+          streamlit_app.py ui_backend.py tests/test_ui.py
 
       - name: Run unit tests
         run: python -m unittest discover -s tests -v

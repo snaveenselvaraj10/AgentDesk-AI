@@ -80,6 +80,7 @@ def create_mcp_toolset() -> McpToolset:
 
 
 _active_toolset = ContextVar("active_toolset", default=None)
+_observer = ContextVar("tool_observer", default=None)
 _retrievals = ContextVar("retrievals", default=None)
 
 
@@ -107,7 +108,26 @@ def mcp_request():
         _retrievals.reset(token)
 
 
+@contextmanager
+def observe_tools(callback):
+    """Observe actual tool executions in one request, excluding cache hits."""
+    token = _observer.set(callback)
+    try:
+        yield
+    finally:
+        _observer.reset(token)
+
+
 async def _invoke(tool, arguments, context=None) -> dict[str, Any]:
+    started = time.perf_counter()
+    result = await _read_tool(tool, arguments, context)
+    observer = _observer.get()
+    if observer is not None:
+        observer(tool.name, result, (time.perf_counter() - started) * 1000)
+    return result
+
+
+async def _read_tool(tool, arguments, context) -> dict[str, Any]:
     try:
         timeout = (
             RETRIEVAL_TIMEOUT_SECONDS

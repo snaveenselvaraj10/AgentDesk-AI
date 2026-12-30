@@ -343,6 +343,27 @@ async def _record_turn(
     )
 
 
+async def request_ticket_review(session_service, app_name, user_id, session_id, fields):
+    """Stage dashboard fields using the same confirmation as a chat request."""
+    session = await session_service.get_session(
+        app_name=app_name, user_id=user_id, session_id=session_id
+    )
+    if session is None or session.state.get(PENDING_TICKET_ACTION_KEY):
+        raise ValueError("Finish the current ticket action first.")
+    if fields["action"] == "create":
+        action = {key: fields[key] for key in ("action", "summary", "description", "priority")}
+    elif fields["action"] == "update":
+        action = {key: fields.get(key) for key in ("action", "ticket_id", "status", "priority")}
+    else:
+        raise ValueError("Unknown ticket action.")
+    action["phase"] = "awaiting_confirmation"
+    _store_confirmation(action)
+    await _record_turn(
+        session_service, app_name, user_id, session_id,
+        "Review ticket changes", _confirmation_prompt(action), action,
+    )
+
+
 async def clear_pending_ticket_action(
     session_service: InMemorySessionService,
     app_name: str,

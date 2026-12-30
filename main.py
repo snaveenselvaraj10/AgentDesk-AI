@@ -91,7 +91,7 @@ def log_exception_for_debug(message: str) -> None:
     logger.debug(message, exc_info=True)
 
 
-def report_api_error(error: errors.APIError) -> None:
+def api_error_message(error: errors.APIError) -> str:
     if error.code in (401, 403):
         message = "Authentication failed. Check that GOOGLE_API_KEY is valid."
     elif error.code == 429:
@@ -104,16 +104,21 @@ def report_api_error(error: errors.APIError) -> None:
     else:
         message = f"The Gemini API returned an error (HTTP {error.code})."
 
-    print(f"\n{message}\n")
+    return message
+
+
+def report_api_error(error: errors.APIError) -> None:
+    print(f"\n{api_error_message(error)}\n")
 
 
 async def clear_failed_workflow_state(
     session_service: InMemorySessionService,
     session_id: str,
+    user_id: str = USER_ID,
 ) -> None:
     session = await session_service.get_session(
         app_name=APP_NAME,
-        user_id=USER_ID,
+        user_id=user_id,
         session_id=session_id,
     )
     if session is None:
@@ -150,7 +155,7 @@ def trace_agent_event(
     event_text = ""
     if event.content and event.content.parts:
         event_text = "".join(
-            part.text for part in event.content.parts if part.text
+            part.text for part in event.content.parts if part.text and not part.thought
         )
     if not event.is_final_response() or not event_text:
         return None, loop_iteration, event_text
@@ -244,10 +249,11 @@ async def append_terminal_turn(
     user_text: str,
     response: str,
     session_memory: str | None,
+    user_id: str = USER_ID,
 ) -> None:
     session = await session_service.get_session(
         app_name=APP_NAME,
-        user_id=USER_ID,
+        user_id=user_id,
         session_id=session_id,
     )
     if session is None:
@@ -459,186 +465,188 @@ async def _chat_loop(mcp_ready: bool) -> None:
         if not user_input:
             continue
 
-        route = route_intent(user_input)
-        if route == ROUTE_GREETING:
-            response = (
-                "Hello! I can help with VPN, Windows, Outlook, connectivity, "
-                "passwords/MFA, software, and access issues. What are you "
-                "experiencing? Please do not share passwords or one-time codes."
-            )
-            print("[trace] Deterministic greeting response")
-            await append_terminal_turn(
-                session_service,
-                session_id,
-                user_input,
-                response,
-                None,
-            )
-            print(f"\nAssistant: {response}")
-            continue
-
-        workflow_attempted = False
         try:
-            ticket_handled, ticket_response, ticket_tool = (
-                await handle_natural_ticket_message(
-                    session_service,
-                    APP_NAME,
-                    USER_ID,
-                    session_id,
-                    user_input,
-                )
+            answer = await process_turn(
+                session_service, runner, USER_ID, session_id, user_input, mcp_ready
             )
-            if ticket_handled:
-                if ticket_tool:
-                    if ticket_tool not in {
-                        "find_tickets_by_status",
-                        "get_ticket_status",
-                        "list_tickets",
-                    }:
-                        print(f"[trace] Ticket tool {ticket_tool} executed")
-                print(f"\nAssistant: {ticket_response}")
-                continue
-
-            if route == ROUTE_KNOWLEDGE:
-                route = ROUTE_WORKFLOW
-            memory = database.get_conversation_memory(USER_ID)
-            session_memory = memory["issue_summary"]
-            if route in {ROUTE_DIAGNOSTIC, ROUTE_WORKFLOW}:
-                session_memory = issue_memory_summary(user_input)
-                database.save_conversation_memory(
-                    USER_ID,
-                    issue_summary=session_memory,
-                )
-
-            if route == ROUTE_DIAGNOSTIC:
-                response = await mcp_diagnostic_answer(user_input)
-                await append_terminal_turn(
-                    session_service,
-                    session_id,
-                    user_input,
-                    response,
-                    session_memory,
-                )
-                print(f"\nAssistant: {response}")
-                continue
-
-            if not mcp_ready:
-                mcp_ready = await initialize_mcp_connections(MCP_TOOLSET)
-                if not mcp_ready:
-                    print("MCP tools are unavailable. Please try again later.")
-                    continue
-
-            message = types.Content(
-                role="user",
-                parts=[types.Part(text=user_input)],
-            )
-            workflow_response = None
-            router_response = None
-            loop_iteration = 0
-            diagnostic_results = []
-            router_delegated = False
-            mcp_call_starts: dict[str, float] = {}
-            workflow_attempted = True
-            with mcp_request():
-                async for event in runner.run_async(
-                    user_id=USER_ID,
-                    session_id=session_id,
-                    new_message=message,
-                    state_delta=workflow_state_delta(
-                        user_input,
-                        session_memory=session_memory,
-                    ),
-                ):
-                    trace_message, loop_iteration, event_text = trace_agent_event(
-                        event,
-                        loop_iteration,
-                    )
-                    if trace_message:
-                        print(trace_message)
-
-                    for function_call in event.get_function_calls():
-                        if function_call.name in READ_ONLY_MCP_TOOLS:
-                            key = function_call.id or function_call.name
-                            mcp_call_starts[key] = time.perf_counter()
-                        if function_call.name == "transfer_to_agent":
-                            arguments = function_call.args or {}
-                            target = arguments.get("agent_name")
-                            if isinstance(target, str):
-                                print(f"[trace] Intent router -> {target}")
-                                router_delegated = True
-                        trace_label = TOOL_TRACE_LABELS.get(function_call.name)
-                        if trace_label:
-                            print(f"[trace] {trace_label}")
-                    for function_response in event.get_function_responses():
-                        tool_name = function_response.name or ""
-                        key = function_response.id or tool_name
-                        started = mcp_call_starts.pop(key, None)
-                        if started is not None:
-                            duration_ms = max(
-                                1,
-                                int((time.perf_counter() - started) * 1000),
-                            )
-                            response_result = function_response.response
-                            is_error = (
-                                isinstance(response_result, dict)
-                                and (
-                                    response_result.get("ok") is False
-                                    or response_result.get("retrieval_status") == "failure"
-                                    or response_result.get("status")
-                                    in {"timeout", "mcp_error"}
-                                )
-                            )
-                            outcome = "failed" if is_error else "completed"
-                            print(
-                                f"[trace] MCP -> {tool_name} {outcome} in "
-                                f"{duration_ms} ms"
-                            )
-                        result = function_response.response
-                        if (
-                            tool_name in {"check_vpn_status", "check_service_status"}
-                            and isinstance(result, dict)
-                            and result.get("simulated") is True
-                        ):
-                            label = (
-                                "VPN" if tool_name == "check_vpn_status"
-                                else result.get("service_name", "Service")
-                            )
-                            diagnostic_results.append((str(label), result))
-
-                    if event_text and event.is_final_response():
-                        if event.author == troubleshooting_workflow.name:
-                            workflow_response = event_text
-                        elif event.author == root_agent.name and route == ROUTE_CLASSIFY:
-                            router_response = event_text
-
-            response = workflow_response
-            if not response and not router_delegated and router_response:
-                print("[trace] Intent router complete")
-                response = router_response
-            if response:
-                response = include_simulated_diagnostics(response, diagnostic_results)
-                print(f"\nAssistant: {response}")
-            else:
-                await clear_failed_workflow_state(
-                    session_service,
-                    session_id,
-                )
-                print("\nThe agent finished without a text response. Please try again.")
+            print(f"\nAssistant: {answer}")
         except errors.APIError as error:
             log_exception_for_debug("Gemini request failed.")
-            if workflow_attempted:
-                await clear_failed_workflow_state(session_service, session_id)
+            await clear_failed_workflow_state(session_service, session_id)
             report_api_error(error)
         except (httpx.TransportError, TimeoutError):
             log_exception_for_debug("Gemini connection failed.")
-            if workflow_attempted:
-                await clear_failed_workflow_state(session_service, session_id)
+            await clear_failed_workflow_state(session_service, session_id)
             print("\nCould not connect to Gemini. Check your internet connection and try again.\n")
         except (OSError, sqlite3.Error):
             log_exception_for_debug("Local support operation failed.")
-            if workflow_attempted:
-                await clear_failed_workflow_state(session_service, session_id)
+            await clear_failed_workflow_state(session_service, session_id)
             print("\nThe local support operation failed. Enable AGENTDESK_DEBUG for details.\n")
+
+
+async def process_turn(
+    session_service, runner, user_id: str, session_id: str, user_input: str,
+    mcp_ready: bool, *, trace=print, allow_model: bool = True,
+) -> str:
+    """Run one natural-language turn for either interface."""
+    route = route_intent(user_input)
+    if route == ROUTE_GREETING:
+        response = (
+            "Hello! I can help with VPN, Windows, Outlook, connectivity, "
+            "passwords/MFA, software, and access issues. What are you "
+            "experiencing? Please do not share passwords or one-time codes."
+        )
+        trace("[trace] Deterministic greeting response")
+        await append_terminal_turn(
+            session_service,
+            session_id,
+            user_input,
+            response,
+            None,
+            user_id,
+        )
+        return response
+
+    ticket_handled, ticket_response, ticket_tool = (
+        await handle_natural_ticket_message(
+            session_service,
+            APP_NAME,
+            user_id,
+            session_id,
+            user_input,
+        )
+    )
+    if ticket_handled:
+        if ticket_tool:
+            if ticket_tool not in {
+                "find_tickets_by_status",
+                "get_ticket_status",
+                "list_tickets",
+            }:
+                trace(f"[trace] Ticket tool {ticket_tool} executed")
+        return ticket_response
+
+    if route == ROUTE_KNOWLEDGE:
+        route = ROUTE_WORKFLOW
+    memory = database.get_conversation_memory(user_id)
+    session_memory = memory["issue_summary"]
+    if route in {ROUTE_DIAGNOSTIC, ROUTE_WORKFLOW}:
+        session_memory = issue_memory_summary(user_input)
+        database.save_conversation_memory(
+            user_id,
+            issue_summary=session_memory,
+        )
+
+    if route == ROUTE_DIAGNOSTIC:
+        response = await mcp_diagnostic_answer(user_input)
+        await append_terminal_turn(
+            session_service,
+            session_id,
+            user_input,
+            response,
+            session_memory,
+            user_id,
+        )
+        return response
+
+    if not allow_model:
+        return "Agent processing is disabled. Check the server configuration and free-tier access."
+
+    if not mcp_ready:
+        mcp_ready = await initialize_mcp_connections(MCP_TOOLSET)
+        if not mcp_ready:
+            return "MCP tools are unavailable. Please try again later."
+
+    message = types.Content(
+        role="user",
+        parts=[types.Part(text=user_input)],
+    )
+    workflow_response = None
+    router_response = None
+    loop_iteration = 0
+    diagnostic_results = []
+    router_delegated = False
+    mcp_call_starts: dict[str, float] = {}
+    with mcp_request():
+        async for event in runner.run_async(
+            user_id=user_id,
+            session_id=session_id,
+            new_message=message,
+            state_delta=workflow_state_delta(
+                user_input,
+                session_memory=session_memory,
+            ),
+        ):
+            trace_message, loop_iteration, event_text = trace_agent_event(
+                event,
+                loop_iteration,
+            )
+            if trace_message:
+                trace(trace_message)
+
+            for function_call in event.get_function_calls():
+                if function_call.name in READ_ONLY_MCP_TOOLS:
+                    key = function_call.id or function_call.name
+                    mcp_call_starts[key] = time.perf_counter()
+                if function_call.name == "transfer_to_agent":
+                    arguments = function_call.args or {}
+                    target = arguments.get("agent_name")
+                    if isinstance(target, str):
+                        trace(f"[trace] Intent router -> {target}")
+                        router_delegated = True
+                trace_label = TOOL_TRACE_LABELS.get(function_call.name)
+                if trace_label:
+                    trace(f"[trace] {trace_label}")
+            for function_response in event.get_function_responses():
+                tool_name = function_response.name or ""
+                key = function_response.id or tool_name
+                started = mcp_call_starts.pop(key, None)
+                if started is not None:
+                    duration_ms = max(
+                        1,
+                        int((time.perf_counter() - started) * 1000),
+                    )
+                    response_result = function_response.response
+                    is_error = (
+                        isinstance(response_result, dict)
+                        and (
+                            response_result.get("ok") is False
+                            or response_result.get("retrieval_status") == "failure"
+                            or response_result.get("status")
+                            in {"timeout", "mcp_error"}
+                        )
+                    )
+                    outcome = "failed" if is_error else "completed"
+                    trace(
+                        f"[trace] MCP -> {tool_name} {outcome} in "
+                        f"{duration_ms} ms"
+                    )
+                result = function_response.response
+                if (
+                    tool_name in {"check_vpn_status", "check_service_status"}
+                    and isinstance(result, dict)
+                    and result.get("simulated") is True
+                ):
+                    label = (
+                        "VPN" if tool_name == "check_vpn_status"
+                        else result.get("service_name", "Service")
+                    )
+                    diagnostic_results.append((str(label), result))
+
+            if event_text and event.is_final_response():
+                if event.author == troubleshooting_workflow.name:
+                    workflow_response = event_text
+                elif event.author == root_agent.name and route == ROUTE_CLASSIFY:
+                    router_response = event_text
+
+    response = workflow_response
+    if not response and not router_delegated and router_response:
+        trace("[trace] Intent router complete")
+        response = router_response
+    if response:
+        return include_simulated_diagnostics(response, diagnostic_results)
+    await clear_failed_workflow_state(session_service, session_id, user_id)
+    return "The agent finished without a text response. Please try again."
 
 
 def main() -> int:

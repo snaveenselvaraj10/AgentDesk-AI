@@ -1,12 +1,74 @@
-# AgentDesk AI - Phase 6 MCP integration
-
+# AgentDesk AI - Phase 7 Streamlit and agent visualization
 
 [![CI](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/snaveenselvaraj10/AgentDesk-AI/actions/workflows/ci.yml)
 
-A terminal-based IT support assistant using Google ADK workflow agents and
+A Streamlit and terminal IT support assistant using Google ADK agents and
 cloud Gemini inference, grounded in a persistent local knowledge base.
 Retrieval and embeddings run locally on CPU; no local language model, Ollama,
 or connection to real enterprise systems is used.
+
+## Streamlit workspace
+
+Run these commands in PowerShell from the repository root. For a new environment,
+follow **Setup on Windows** first to install the CPU-only PyTorch wheel.
+
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m streamlit run streamlit_app.py
+```
+
+If the dependencies are installed, this single command works in both Command
+Prompt and PowerShell without activating the environment:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
+```
+
+Open [AgentDesk on localhost](http://127.0.0.1:8501). Stop the server with
+`Ctrl+C` in the terminal. The included Streamlit
+configuration binds to loopback and disables telemetry and file watching.
+Restart Streamlit after changing code or server configuration. Local mode
+works without a Gemini key or an ingested knowledge base. The CLI entry
+point `python main.py` requires a configured key at startup. Slash commands
+are specific to the CLI.
+
+- **Support chat** starts in local mode. Try `Check VPN status`, paste a ticket
+  ID, or ask to create a ticket. The checks are simulations. Use fictional data.
+- **Enable Gemini** only after verifying the configured model and free-tier
+  quota, and after running `python ingest.py` for the local KB. The toggle
+  requires a server-side key and Developer API configuration in the root
+  `.env`. There is no browser key entry. Enabling it allows agent prompts,
+  conversation context and retrieved evidence to go to Gemini.
+- **Execution trace** lets you select a request and read its full event
+  timeline. Times are relative to the turn. MCP durations measure tool
+  execution, excluding discovery. **Workflow** appears for multi-stage
+  requests and shows the recorded parallel agents and validation passes.
+  When articles were retrieved, open **Evidence** and expand a KB ID to see
+  its source text and cosine distance. A candidate may be absent from the
+  final answer. On narrow screens, scroll below chat to see the trace.
+- **Tickets** lists up to 100 recent records from the shared local database.
+  Refresh to see other sessions' changes. Create a ticket or select an existing
+  one to change its priority or status, including closure. Review the exact
+  fields and choose **Approve** or **Reject**. Chat uses the same confirmation
+  process. Only the approval button authorizes a ticket write. Rejection
+  discards the proposal, and a rerun cannot reuse an earlier approval.
+- **Reset conversation** clears the session's chat, trace, pending approval
+  and issue category. The last ticket reference and ticket records remain.
+  A new browser session gets a fresh identity and cannot resume approvals.
+
+Streamlit keeps each conversation and ADK session in server-side session state.
+A revision check ignores stale submissions. A shared worker runs requests
+serially on one asyncio event loop so reruns reuse a single MCP process and
+CPU embedding model. Parallel agents still run within a workflow. A long
+request can delay other tabs. Closing a tab does not stop the shared worker.
+Clearing the resource cache or stopping the server requests worker shutdown.
+The worker finishes queued requests and closes its MCP connection. New
+submissions to that worker are refused once shutdown begins.
+
+This is a local simulation with a shared ticket queue and no authentication.
+Keep it on localhost. Use the terminal or dashboard to check a ticket after
+an interrupted write before submitting again.
 
 ## Architecture
 
@@ -18,7 +80,7 @@ data/it_support_kb.txt
     -> native ChromaDB PersistentClient (cosine distance, chroma_db/)
 
 Chat:
-Terminal -> ticket controller -> explicit confirmation -> local SQLite writes
+CLI / UI -> ticket controller -> explicit confirmation -> local SQLite writes
          -> greetings, simulated checks and ticket reads bypass Gemini
          -> one ADK Runner rooted at agentdesk_router
               -> deterministic transfer or Gemini intent classification
@@ -28,7 +90,7 @@ Terminal -> ticket controller -> explicit confirmation -> local SQLite writes
                    -> LoopAgent (Resolution + Validation, at most two passes)
                    -> validated answer, abstention or escalation
 
-Terminal reads + workflow tools -> ADK McpToolset -> local FastMCP over STDIO
+CLI and UI reads + workflow tools -> ADK McpToolset -> local FastMCP over STDIO
     -> retrieve_knowledge -> persistent Chroma + cached CPU embeddings
     -> check_vpn_status / check_service_status -> simulated diagnostics
     -> get_ticket_status / list_tickets -> local SQLite reads
@@ -42,7 +104,7 @@ database paths. Terminal reads and both parallel agents share the toolset and
 its STDIO connection. Logs go to stderr. The chat closes the toolset on the
 same event loop on exit, EOF or interruption. Standalone reads outside chat
 own and close their connection. Ticket creation, updates and closure always
-stay behind the terminal's human approval checks.
+use the same human approval checks in both interfaces.
 
 On Windows the server initializes SciPy linear algebra before opening STDIO
 to avoid a native library import stall during the first search. Run ingestion
@@ -309,7 +371,7 @@ Run tests and basic checks from the project root:
 
 ```powershell
 python -m unittest discover -s tests -v
-python -m py_compile agent.py main.py rag.py ingest.py mcp_server.py mcp_integration.py agents\__init__.py agents\workflow.py agents\routing.py database.py tools\__init__.py tools\ticket_tools.py tools\diagnostic_tools.py tools\ticket_conversation.py tests\test_rag.py tests\test_workflow.py tests\test_database.py tests\test_ticket_conversation.py tests\test_routing_memory.py tests\test_mcp.py
+python -m py_compile agent.py main.py streamlit_app.py ui_backend.py tests\test_ui.py rag.py ingest.py mcp_server.py mcp_integration.py agents\__init__.py agents\workflow.py agents\routing.py database.py tools\__init__.py tools\ticket_tools.py tools\diagnostic_tools.py tools\ticket_conversation.py tests\test_rag.py tests\test_workflow.py tests\test_database.py tests\test_ticket_conversation.py tests\test_routing_memory.py tests\test_mcp.py
 python -m pip check
 ```
 
@@ -321,6 +383,9 @@ limit. Ticket tests use temporary SQLite files and verify confirmation gates,
 single execution, parameterized data, and simulated-only diagnostics.
 MCP tests exercise real local STDIO discovery, connection reuse and child
 exit, plus simulated timeout and concurrent retrieval cases.
+Streamlit AppTest exercises real widgets and local MCP reads against a temporary
+database. UI integration tests cover reruns, session isolation, approvals,
+reset, offline model gating and scripted ADK traces with KB evidence.
 
 **Local model smoke check:** Ingestion stored all 50 articles as 50 chunks.
 An actual local query for an unexpected MFA approval returned `KB-039` as its
@@ -329,6 +394,9 @@ documents. These checks used the CPU embedding model and did not call Gemini.
 
 ## Limitations
 
+- Streamlit session state depends on the browser connection. Reloading the
+  page can start a new conversation and discard pending approvals. Saved
+  tickets remain in the shared SQLite database. A reset is not a rollback.
 - The 50 articles are fictional examples, not verified company policies.
 - The embedding model must be downloaded once; the initial CPU ingestion takes
   longer and uses local disk space.
@@ -370,7 +438,8 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   search took about 19 seconds cold and 0.2 seconds warm. Some cold
   searches took over a minute. These timings exclude server discovery
   and Gemini calls. Identical queries in a later turn still run a fresh search.
-- MCP runs locally for one terminal session. Discovery and ordinary calls
+- MCP runs locally for one CLI session or one shared Streamlit worker.
+  Discovery and ordinary calls
   have a 60-second application timeout. Retrieval has 120 seconds for cold
   CPU loading. Terminal reads retry failed discovery once. A timeout stops
   the caller waiting, but CPU work already running may continue in the
@@ -382,6 +451,10 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   the embedding model.
 
 ## Project files
+
+- `streamlit_app.py` renders chat, execution traces, ticket forms and approval controls.
+- `ui_backend.py` manages the shared async worker and browser-specific state.
+- `tests/test_ui.py` exercises the Streamlit UI and its offline integrations.
 
 - `agent.py`: exports the intent router, troubleshooting workflow, and project
   path.
