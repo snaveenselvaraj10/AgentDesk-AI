@@ -60,6 +60,28 @@ python main.py
 
 CLI shortcuts include `/ticket create`, `/ticket list [limit]`, `/ticket status <ID>`, `/ticket update <ID>` and `/ticket close <ID>`. Replace `<ID>` with `TKT-` followed by 32 hexadecimal characters. Starting a ticket shortcut cancels any pending conversational proposal. Type `YES` to authorize a CLI write. Use `reset` or `exit` to clear the conversation or quit.
 
+## Frequently asked questions
+
+### 1. What real-world business problem does AgentDesk AI solve?
+
+IT teams spend time answering recurring questions while employees wait for help. AgentDesk AI demonstrates how employees can find documented troubleshooting steps, check ticket status and open a support request in one place.
+
+### 2. How does AgentDesk AI handle an employee reporting a VPN or laptop issue?
+
+With Gemini enabled, the app reviews the reported symptoms and searches the fictional knowledge base for a match, such as a VPN that keeps disconnecting or a laptop that won’t power on. It checks the proposed steps against the articles before showing them. Any diagnostics are simulated, and the app cannot inspect the employee’s device.
+
+### 3. Why might an agent’s first proposed solution be rejected, and what happens next?
+
+A review agent can reject a draft if it suggests an undocumented fix or asks for a password. The agent that wrote the draft uses the feedback to revise it once. If the second review fails, the app withholds the advice and directs the employee to the IT help desk.
+
+### 4. Can the AI create, update or close a support ticket without human approval?
+
+No. The user must review and confirm each proposed change before the app saves it to the local database. Approving a troubleshooting answer never authorizes a ticket change.
+
+### 5. How could AgentDesk AI integrate with an existing .NET enterprise system?
+
+The current app stores tickets locally and has no .NET integration. A future version could use an ASP.NET Core API to read ticket status and submit changes after human approval. The API could verify the employee’s identity, enforce permissions and record each change for audit.
+
 ## Architecture
 
 ```mermaid
