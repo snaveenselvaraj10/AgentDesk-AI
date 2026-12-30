@@ -41,11 +41,7 @@ async def initialize_mcp_connections(toolset: McpToolset) -> bool:
         print("[trace] MCP server ready")
         return True
     except Exception as error:
-        logger.debug(
-            "MCP startup failed: %s",
-            error,
-            exc_info=True,
-        )
+        logger.debug("MCP startup failed: %s", type(error).__name__)
         print("[trace] MCP server startup failed")
         return False
 
@@ -144,8 +140,8 @@ async def _read_tool(tool, arguments, context) -> dict[str, Any]:
                 return parsed
     except TimeoutError:
         return {"ok": False, "status": "timeout", "error": f"MCP {tool.name} timed out."}
-    except Exception:
-        logger.debug("MCP %s failed", tool.name, exc_info=True)
+    except Exception as error:
+        logger.debug("MCP %s failed: %s", tool.name, type(error).__name__)
     return {"ok": False, "status": "mcp_error", "error": f"MCP {tool.name} execution failed."}
 
 
@@ -183,7 +179,7 @@ async def call_mcp_tool(tool_name: str, arguments: dict[str, Any]) -> dict[str, 
                 result = await run_workflow_tool(tool, arguments, None)
                 break
             except Exception as error:
-                logger.debug("MCP discovery failed", exc_info=True)
+                logger.debug("MCP discovery failed: %s", type(error).__name__)
                 if attempt == 0:
                     await toolset.close()
                     continue

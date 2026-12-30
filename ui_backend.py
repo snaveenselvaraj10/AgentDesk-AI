@@ -66,7 +66,7 @@ class DeskWorker:
 
 
 def model_configured():
-    return bool(os.getenv("GOOGLE_API_KEY")) and os.getenv(
+    return main.has_api_key() and os.getenv(
         "GOOGLE_GENAI_USE_VERTEXAI", "FALSE"
     ).strip().lower() in {"false", "0", "no"}
 

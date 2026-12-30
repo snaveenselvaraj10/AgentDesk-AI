@@ -79,6 +79,15 @@ class RagTests(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_invalid_result_limits_never_start_retrieval(self) -> None:
+        with patch.object(rag, "get_embedding_model") as load:
+            for limit in (True, 0, -1, 1.5, "3"):
+                with self.subTest(limit=limit):
+                    result = rag.retrieve_knowledge("VPN", top_k=limit)
+                    self.assertIn("top_k", result["error"])
+                    self.assertEqual(result["results"], [])
+            load.assert_not_called()
+
     def test_embedding_model_is_constructed_once(self) -> None:
         rag._embedding_model = None
         fake_model = object()

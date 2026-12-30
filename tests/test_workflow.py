@@ -264,7 +264,7 @@ class WorkflowTests(unittest.TestCase):
             answer = provide_final_response(SimpleNamespace(state=state))
             self.assertEqual(answer.parts[0].text, NO_KB_EVIDENCE_RESPONSE)
 
-    def test_terminal_api_errors_are_concise_and_debug_logs_keep_details(self) -> None:
+    def test_terminal_api_errors_and_debug_logs_omit_sensitive_details(self) -> None:
         for code, message in (
             (429, "quota or rate limit"),
             (503, "temporarily unavailable"),
@@ -275,15 +275,13 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(message, output.getvalue())
             self.assertNotIn("Traceback", output.getvalue())
 
-        with patch("main.logger.debug") as debug_log:
+        with self.assertLogs("agentdesk", level="DEBUG") as logs:
             try:
                 raise RuntimeError("full diagnostic detail")
             except RuntimeError:
                 log_exception_for_debug("Gemini request failed.")
-        debug_log.assert_called_once_with(
-            "Gemini request failed.",
-            exc_info=True,
-        )
+        self.assertIn("RuntimeError", logs.output[0])
+        self.assertNotIn("full diagnostic detail", str(logs.output))
 
     def test_delegated_repeat_and_direct_request_share_one_agent_tree(self) -> None:
         workflow_agents = [
@@ -594,6 +592,17 @@ class WorkflowTests(unittest.TestCase):
             "1. Follow KB-009 and reconnect.",
         )
         self.assertEqual(len(response.parts), 1)
+
+    def test_approved_draft_must_cite_only_current_relevant_articles(self):
+        for draft in ("Reconnect.", "Follow KB-999.", "Follow KB-009 and KB-999."):
+            with self.subTest(draft=draft):
+                state = {
+                    APPROVED_KEY: "true", VALIDATION_KEY: "APPROVED", RESOLUTION_KEY: draft,
+                    CURRENT_REQUEST_KEY: "VPN", RETRIEVED_KEY: evidence("VPN"),
+                    KNOWLEDGE_KEY: "RELEVANT: YES\nKB-009",
+                }
+                response = provide_final_response(SimpleNamespace(state=state))
+                self.assertEqual(response.parts[0].text, NO_KB_EVIDENCE_RESPONSE)
 
     def test_approved_resolution_without_relevant_kb_reference_is_abstained(self) -> None:
         context = SimpleNamespace(

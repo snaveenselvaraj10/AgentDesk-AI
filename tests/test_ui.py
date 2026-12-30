@@ -45,6 +45,45 @@ class UiTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"GOOGLE_API_KEY": ""}))
         self.addCleanup(st.cache_resource.clear)
 
+    def test_example_key_cannot_enable_gemini(self):
+        with patch.dict(os.environ, GOOGLE_API_KEY="your-google-api-key",
+                        GOOGLE_GENAI_USE_VERTEXAI="FALSE"):
+            app = AppTest.from_file(APP, default_timeout=30).run()
+            self.assertFalse(app.exception)
+            self.assertTrue(app.toggle[0].disabled)
+            self.assertFalse(main.has_api_key())
+
+    def test_stale_approval_cannot_authorize_a_replacement_proposal(self):
+        async def verify():
+            desk = DeskSession()
+            proposal = dict(action="create", summary="VPN", description="Timeout", priority="low")
+            await desk.apply(True, 0, "review", proposal)
+            await desk.apply(True, 1, "reject")
+            await desk.apply(True, 2, "review", {**proposal, "summary": "Outlook"})
+            await desk.apply(True, 1, "approve")
+            self.assertEqual(database.list_tickets(), [])
+            await desk.apply(True, 3, "approve")
+            await desk.apply(True, 3, "approve")
+            self.assertEqual([t["summary"] for t in database.list_tickets()], ["Outlook"])
+        asyncio.run(verify())
+
+    def test_dashboard_counts_and_unavailable_snapshot(self):
+        app = AppTest.from_file(APP, default_timeout=30).run()
+        desk = app.session_state.desk
+        desk.tickets = [
+            dict(ticket_id=f"TKT-{i:032X}", summary="VPN", status=status, priority="critical")
+            for i, status in enumerate(("pending", "open", "closed", "resolved"))
+        ]
+        app.sidebar.radio[0].set_value("Tickets").run()
+        self.assertFalse(app.exception)
+        self.assertEqual([m.value for m in app.metric], ["4", "2", "2", "2"])
+        desk.tickets = None
+        desk.dashboard_trace = Turn("Ticket dashboard")
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertFalse(app.metric)
+        self.assertTrue(any("could not be loaded" in w.value for w in app.warning))
+
     def test_worker_rejects_submissions_during_mcp_shutdown(self):
         closing = threading.Event()
         release = threading.Event()

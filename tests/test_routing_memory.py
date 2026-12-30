@@ -24,6 +24,11 @@ from agents.routing import (
 
 
 class RoutingMemoryTests(unittest.TestCase):
+    def test_symptoms_take_precedence_over_status_and_installation_keywords(self):
+        for query in ("Check VPN status, it times out", "How do I install Outlook if setup fails?"):
+            with self.subTest(query=query):
+                self.assertEqual(route_intent(query), ROUTE_WORKFLOW)
+
     def test_deterministic_routes_and_ambiguous_fallback(self) -> None:
         self.assertEqual(route_intent("What is the documented VPN procedure?"), ROUTE_KNOWLEDGE)
         self.assertEqual(route_intent("Check VPN status"), ROUTE_DIAGNOSTIC)

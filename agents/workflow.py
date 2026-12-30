@@ -118,7 +118,9 @@ def has_relevant_kb_evidence(state: Mapping[str, object]) -> bool:
         return False
     marker = knowledge.strip().partition("\n")[0].strip().strip("*`")
     cited = set(KB_REFERENCE_PATTERN.findall(knowledge.upper()))
-    return marker == "RELEVANT: YES" and bool(cited) and cited <= retrieved_ids(state)
+    # Validation can approve a draft that introduced an unrelated article.
+    proposed = set(KB_REFERENCE_PATTERN.findall(str(state.get(RESOLUTION_KEY, "")).upper()))
+    return marker == "RELEVANT: YES" and bool(proposed) and proposed <= cited <= retrieved_ids(state)
 
 
 def is_resolution_approved(state: Mapping[str, object]) -> bool:

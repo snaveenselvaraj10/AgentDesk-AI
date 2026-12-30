@@ -24,4 +24,7 @@ vector_store/
 *.db
 *.sqlite
 *.sqlite3
+*.db-*
+*.sqlite-*
+*.sqlite3-*
 .vscode/settings.json

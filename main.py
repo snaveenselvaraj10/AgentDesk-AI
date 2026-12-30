@@ -88,7 +88,8 @@ def configure_debug_logging() -> None:
 
 
 def log_exception_for_debug(message: str) -> None:
-    logger.debug(message, exc_info=True)
+    # Provider errors can include request URLs, credentials or user input.
+    logger.debug("%s (%s)", message, type(sys.exception()).__name__)
 
 
 def api_error_message(error: errors.APIError) -> str:
@@ -649,6 +650,10 @@ async def process_turn(
     return "The agent finished without a text response. Please try again."
 
 
+def has_api_key() -> bool:
+    return os.getenv("GOOGLE_API_KEY", "").strip() not in {"", "your-google-api-key"}
+
+
 def main() -> int:
     if os.getenv("GOOGLE_GENAI_USE_VERTEXAI", "FALSE").strip().lower() in {
         "1",
@@ -662,7 +667,7 @@ def main() -> int:
         )
         return 1
 
-    if not os.getenv("GOOGLE_API_KEY"):
+    if not has_api_key():
         print(
             f"GOOGLE_API_KEY is missing. Add it to {PROJECT_ROOT / '.env'}.",
             file=sys.stderr,

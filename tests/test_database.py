@@ -17,6 +17,17 @@ class DatabaseTests(unittest.TestCase):
         self.addCleanup(self.temp_dir.cleanup)
         self.database_path = Path(self.temp_dir.name) / "tickets.sqlite3"
 
+    def test_reset_only_clears_the_current_users_category(self):
+        with patch.object(database, "DATABASE_PATH", self.database_path):
+            database.initialize_database()
+            database.save_conversation_memory("a", issue_summary="VPN support", last_ticket_id=TICKET_ID)
+            database.save_conversation_memory("b", issue_summary="Outlook support")
+            database.clear_issue_summary("a")
+            self.assertEqual(database.get_conversation_memory("a"),
+                             {"issue_summary": None, "last_ticket_id": TICKET_ID})
+            self.assertEqual(database.get_conversation_memory("b"),
+                             {"issue_summary": "Outlook support", "last_ticket_id": None})
+
     def test_create_generates_unique_ticket_ids_and_timestamps(self) -> None:
         first = database.create_ticket(
             "VPN disconnects",

@@ -23,6 +23,27 @@ from mcp_integration import (
 
 
 class McpTests(unittest.TestCase):
+    def test_text_fallback_and_malformed_responses_do_not_reuse_old_evidence(self):
+        tool = AsyncMock()
+        tool.name = "retrieve_knowledge"
+        payload = {"results": [{"metadata": {"kb_id": "KB-008"}}]}
+        tool.run_async.side_effect = [
+            {"content": [{"text": json.dumps(payload)}]},
+            {"content": [{"text": "invalid JSON"}]},
+            {"isError": True, "structuredContent": payload},
+        ]
+
+        async def verify():
+            with mcp_request():
+                for query in ("VPN", "Outlook", "Windows"):
+                    result = await run_workflow_tool(tool, {"query": query}, None)
+                    if query == "VPN":
+                        self.assertEqual(result, payload)
+                    else:
+                        self.assertEqual(result["status"], "mcp_error")
+                        self.assertNotIn("results", result)
+        asyncio.run(verify())
+
     @staticmethod
     def _structured_result(result: object) -> dict:
         if isinstance(result, list) and result:
