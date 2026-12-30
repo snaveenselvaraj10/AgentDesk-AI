@@ -458,3 +458,9 @@ if page == "Support chat":
     support()
 else:
     dashboard()
+
+st.divider()
+st.caption(
+    "**AgentDesk AI** · © 2026 Naveen. All Rights Reserved for Naveen’s original contributions. "
+    "Third-party materials retain their own licenses."
+)

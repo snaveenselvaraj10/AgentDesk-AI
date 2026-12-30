@@ -151,3 +151,15 @@ python -m unittest discover -s tests -v
 ```
 
 Tests use temporary stores, scripted ADK responses, fake embeddings, real local STDIO processes and Streamlit AppTest. They exercise routing, evidence, loop limits, user isolation, approval replay, shutdown and failures without calling Gemini. [GitHub Actions](.github/workflows/ci.yml) runs dependency, syntax and test checks on Ubuntu with Python 3.14 for pushes and pull requests targeting `main`.
+
+## Author and usage rights
+
+**Project author** — Naveen
+
+**© 2026 Naveen. All Rights Reserved.**
+
+The [copyright notice](LICENSE) covers only Naveen’s original, human-authored contributions to the extent protected by copyright and owned by Naveen. Naveen claims no ownership of third-party materials, other contributors’ work, or entirely AI-generated code or content.
+
+Obtain Naveen’s written permission before copying, modifying, redistributing, publishing, sublicensing or commercially exploiting the covered work, unless applicable law, platform terms or separate authorization permit it.
+
+AgentDesk AI uses third-party libraries and a separately downloaded embedding model. Their own licenses continue to apply. See [third-party acknowledgments and license terms](THIRD_PARTY_NOTICES.md).
