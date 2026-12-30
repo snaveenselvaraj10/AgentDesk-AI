@@ -7,16 +7,45 @@ fileWatcherType = "none"
 gatherUsageStats = false
 
 [client]
-toolbarMode = "minimal"
+toolbarMode = "viewer"
 
 [theme]
-base = "light"
-primaryColor = "#1457BB"
-backgroundColor = "#FFFFFF"
-secondaryBackgroundColor = "#F2F6FC"
-textColor = "#172D49"
-borderColor = "#D9E3EF"
-showSidebarBorder = true
 showWidgetBorder = true
-baseRadius = "0.65rem"
-headingFontSizes = ["2rem", "1.5rem", "1.15rem"]
+baseRadius = "0.9rem"
+buttonRadius = "0.6rem"
+headingFontSizes = ["2rem", "1.55rem", "1.15rem"]
+headingFontWeights = [750, 700, 650]
+paddingTop = "4rem"
+chartCategoricalColors = ["#3267EF", "#7747D7", "#089AB8", "#0BA47B", "#65769A"]
+
+[theme.light]
+primaryColor = "#285CE0"
+backgroundColor = "#F4F7FC"
+secondaryBackgroundColor = "#E9EFF9"
+textColor = "#122443"
+borderColor = "#D9E3F3"
+dataframeHeaderBackgroundColor = "#ECF2FB"
+blueTextColor = "#2358CD"
+greenTextColor = "#007858"
+violetTextColor = "#6833C9"
+
+[theme.dark]
+primaryColor = "#669CFF"
+backgroundColor = "#0B1428"
+secondaryBackgroundColor = "#1D2C48"
+textColor = "#ECF2FF"
+borderColor = "#304362"
+dataframeHeaderBackgroundColor = "#213452"
+
+[theme.sidebar]
+primaryColor = "#49D9F3"
+backgroundColor = "#101F40"
+secondaryBackgroundColor = "#203458"
+textColor = "#F0F5FF"
+borderColor = "#34496F"
+greenTextColor = "#6BE7BF"
+greenBackgroundColor = "#113F45"
+blueTextColor = "#A5DEFF"
+blueBackgroundColor = "#203F73"
+orangeTextColor = "#FFD58B"
+orangeBackgroundColor = "#553B28"
