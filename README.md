@@ -116,7 +116,9 @@ Assistant: Created ticket TKT-<id> with status open and priority medium.
 ```
 
 For updates, say for example `Update ticket TKT-<id>` and provide a status or
-priority when asked. For status, ask `What is the status of ticket TKT-<id>?`.
+priority when asked. With no pending action, paste a complete ticket ID
+(`TKT-` followed by 32 hexadecimal characters) to read its status through MCP.
+You can also ask `What is the status of ticket TKT-<id>?`.
 Creation, updates, and closing require an explicit confirmation; `No` cancels
 without writing. The terminal clears the pending action from session state
 before executing an approved write, so repeating the confirmation cannot
@@ -361,6 +363,13 @@ documents. These checks used the CPU embedding model and did not call Gemini.
   local, but Knowledge/Resolution/Validation use Gemini.
 - Natural-language ticket intent recognition uses deterministic wording
   patterns; use the `/ticket` shortcuts if a request is not recognized.
+- Bulk ticket operations are unsupported. Listing tickets is read-only.
+  Create, update or close one ticket at a time and confirm each write separately.
+- The first search in a new MCP process loads the CPU embedding model even
+  when the files are already cached. On the development laptop, an offline
+  search took about 19 seconds cold and 0.2 seconds warm. Some cold
+  searches took over a minute. These timings exclude server discovery
+  and Gemini calls. Identical queries in a later turn still run a fresh search.
 - MCP runs locally for one terminal session. Discovery and ordinary calls
   have a 60-second application timeout. Retrieval has 120 seconds for cold
   CPU loading. Terminal reads retry failed discovery once. A timeout stops

@@ -178,38 +178,24 @@ def trace_agent_event(
     return None, loop_iteration, event_text
 
 
-def diagnostic_result_text(
-    tool_name: str,
-    result: dict[str, object] | None,
-) -> str | None:
-    label = TOOL_TRACE_LABELS.get(tool_name)
-    if (
-        label is None
-        or not isinstance(result, dict)
-        or result.get("simulated") is not True
-    ):
-        return None
-    details = []
-    for key in ("service_name", "status", "message", "error"):
-        value = result.get(key)
-        if isinstance(value, str) and value:
-            details.append(f"{key}={value}")
-    return f"{label} result: {'; '.join(details)}"
-
-
 def include_simulated_diagnostics(
     response: str,
-    diagnostic_results: list[str],
+    diagnostic_results: list[tuple[str, dict[str, object]]],
 ) -> str:
-    if not diagnostic_results:
-        return response
-    unique_results = list(dict.fromkeys(diagnostic_results))
-    result_lines = "\n".join(f"- {result}" for result in unique_results)
-    return (
-        f"{response}\n\n"
-        "Simulated diagnostic tool output (not a real system check):\n"
-        f"{result_lines}"
-    )
+    """Display each simulated check once, preserving the tool's own message."""
+    lines = []
+    existing = response.casefold()
+    for label, result in diagnostic_results:
+        status = result.get("status")
+        message = result.get("message") or result.get("error")
+        if isinstance(status, str) and not (
+            label.casefold() in existing and status.casefold() in existing
+        ):
+            lines.append(f"{label} status: {status}")
+        if isinstance(message, str) and message.casefold() not in existing:
+            lines.append(message)
+    output = "\n".join(dict.fromkeys(lines))
+    return "\n\n".join(part for part in (response, output) if part)
 
 
 def _show_ticket_result(tool_name: str, result: dict[str, object]) -> None:
@@ -243,23 +229,13 @@ def _ticket_input(prompt: str) -> str | None:
 async def mcp_diagnostic_answer(query: str) -> str:
     if "vpn" in query.lower():
         result = await call_mcp_tool("check_vpn_status", {})
-        label = "VPN status"
+        label = "VPN"
     else:
-        service_name = "Outlook" if "outlook" in query.lower() else "Network"
-        result = await call_mcp_tool(
-            "check_service_status",
-            {"service_name": service_name},
-        )
-        label = f"{service_name} status"
-    status = result.get("status")
-    details = result.get("message") or result.get("error")
-    lines = [f"Simulated diagnostic: {label}"]
-    if isinstance(status, str):
-        lines.append(f"Status: {status}")
-    if isinstance(details, str):
-        lines.append(f"Details: {details}")
-    lines.append("No real device, network, or service was checked.")
-    return "\n".join(lines)
+        label = "Outlook" if "outlook" in query.lower() else "Network"
+        result = await call_mcp_tool("check_service_status", {"service_name": label})
+    if not result.get("ok"):
+        return f"Simulated {label} check failed. {result.get('error', 'No result returned.')}"
+    return include_simulated_diagnostics("", [(label, result)])
 
 
 async def append_terminal_turn(
@@ -617,12 +593,17 @@ async def _chat_loop(mcp_ready: bool) -> None:
                                 f"[trace] MCP -> {tool_name} {outcome} in "
                                 f"{duration_ms} ms"
                             )
-                        diagnostic_result = diagnostic_result_text(
-                            tool_name,
-                            function_response.response,
-                        )
-                        if diagnostic_result:
-                            diagnostic_results.append(diagnostic_result)
+                        result = function_response.response
+                        if (
+                            tool_name in {"check_vpn_status", "check_service_status"}
+                            and isinstance(result, dict)
+                            and result.get("simulated") is True
+                        ):
+                            label = (
+                                "VPN" if tool_name == "check_vpn_status"
+                                else result.get("service_name", "Service")
+                            )
+                            diagnostic_results.append((str(label), result))
 
                     if event_text and event.is_final_response():
                         if event.author == troubleshooting_workflow.name:

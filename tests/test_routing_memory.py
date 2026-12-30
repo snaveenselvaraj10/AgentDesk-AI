@@ -169,7 +169,8 @@ class RoutingMemoryTests(unittest.TestCase):
             self.assertEqual(len(trace_calls), 1)
             self.assertEqual(len(assistant_calls), 1)
             self.assertIn("MCP server", trace_calls[0].args[0])
-            self.assertIn("Status: not_checked", assistant_calls[0].args[0])
+            self.assertEqual(assistant_calls[0].args[0].count("not_checked"), 1)
+            self.assertEqual(assistant_calls[0].args[0].count("No real"), 1)
             self.assertNotIn("[trace]", assistant_calls[0].args[0])
             self.assertNotIn(
                 "Simulated diagnostic tool output",

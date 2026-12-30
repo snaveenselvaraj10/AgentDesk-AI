@@ -140,8 +140,9 @@ def _new_action(
     ):
         return {"action": "list"}
 
-    if STATUS_QUERY_PATTERN.search(text) and (
-        "ticket" in text.lower() or identifier or refers_to_previous_ticket
+    if TICKET_ID_PATTERN.fullmatch(text.strip()) or (
+        STATUS_QUERY_PATTERN.search(text)
+        and ("ticket" in text.lower() or identifier or refers_to_previous_ticket)
     ):
         ticket_id = identifier or (
             last_ticket_id if refers_to_previous_ticket else None

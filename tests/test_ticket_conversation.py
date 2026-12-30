@@ -190,6 +190,7 @@ class TicketConversationTests(unittest.IsolatedAsyncioTestCase):
                 side_effect=[
                     "Show my tickets",
                     f"What is the status of ticket {ticket_id}?",
+                    ticket_id.lower(),
                     "exit",
                 ],
             ),
@@ -201,7 +202,21 @@ class TicketConversationTests(unittest.IsolatedAsyncioTestCase):
         printed = "\n".join(str(call) for call in print_mock.call_args_list)
         self.assertIn(ticket_id, printed)
         self.assertIn("[trace] MCP -> list_tickets", printed)
-        self.assertIn("[trace] MCP -> get_ticket_status", printed)
+        self.assertEqual(printed.count("[trace] MCP -> get_ticket_status"), 2)
+
+    async def test_only_a_complete_standalone_id_triggers_status(self) -> None:
+        ticket_id = "TKT-" + "AB" * 16
+        with patch("tools.ticket_conversation.call_mcp_tool") as read:
+            for text in (ticket_id[:-1], ticket_id + "0", f"notes about {ticket_id}"):
+                self.assertFalse((await self.send(text))[0])
+            read.assert_not_awaited()
+            read.return_value = {"ok": False, "error": "Ticket not found."}
+            handled, response, tool = await self.send(f"  {ticket_id.lower()}  ")
+            self.assertTrue(handled)
+            self.assertIn("not found", response)
+            self.assertEqual(tool, "get_ticket_status")
+            read.assert_awaited_once_with("get_ticket_status", {"ticket_id": ticket_id})
+            self.assertIsNone(await self.pending_action())
 
     async def test_natural_update_and_status_use_actual_database_values(self) -> None:
         created = create_ticket(

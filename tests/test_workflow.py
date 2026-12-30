@@ -50,13 +50,12 @@ from agents.workflow import (
     resolution_instructions,
 )
 from main import (
-    diagnostic_result_text,
     include_simulated_diagnostics,
     log_exception_for_debug,
     report_api_error,
     trace_agent_event,
 )
-from tools.diagnostic_tools import check_vpn_status
+from tools.diagnostic_tools import check_service_status, check_vpn_status
 from agents.workflow import MCP_TOOLSET
 from mcp_integration import READ_ONLY_MCP_TOOLS, mcp_connection, mcp_request, run_workflow_tool
 from tools.ticket_tools import create_ticket as create_ticket_tool
@@ -486,7 +485,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("KB-028: Outbox guidance", resolution_instructions(context))
         self.assertIn("REJECTED", resolution_instructions(context))
         self.assertIn(
-            "include its exact status",
+            "simulated diagnostic results separately",
             resolution_instructions(context),
         )
         self.assertIn(
@@ -494,7 +493,7 @@ class WorkflowTests(unittest.TestCase):
             diagnostic_instructions(context),
         )
         self.assertIn(
-            "reports that exact status",
+            "diagnostics separately",
             validation_instructions(context),
         )
         self.assertIn(
@@ -525,21 +524,23 @@ class WorkflowTests(unittest.TestCase):
     def test_simulated_diagnostic_result_is_shown_from_tool_response(self) -> None:
         result = check_vpn_status()
 
-        result_text = diagnostic_result_text("check_vpn_status", result)
-        self.assertIn("SIMULATED", result_text)
-        self.assertIn(f"status={result['status']}", result_text)
-        self.assertIn(result["message"], result_text)
-        final_text = include_simulated_diagnostics(
-            "Try reconnecting the VPN.",
-            [result_text, result_text],
-        )
-        self.assertIn("status=not_checked", final_text)
-        self.assertIn("not a real system check", final_text)
-        self.assertEqual(final_text.count("status=not_checked"), 1)
-        self.assertEqual(
-            include_simulated_diagnostics("Try reconnecting the VPN.", []),
-            "Try reconnecting the VPN.",
-        )
+        check = ("VPN", result)
+        answer = "Try reconnecting the VPN."
+        final_text = include_simulated_diagnostics(answer, [check, check])
+        self.assertEqual(final_text.count("not_checked"), 1)
+        self.assertEqual(final_text.count(result["message"]), 1)
+        self.assertEqual(include_simulated_diagnostics(final_text, [check]), final_text)
+        self.assertEqual(include_simulated_diagnostics(answer, []), answer)
+        partial = include_simulated_diagnostics("VPN status: not_checked", [check])
+        self.assertEqual(partial.count("not_checked"), 1)
+        self.assertIn(result["message"], partial)
+
+    def test_distinct_services_keep_their_status_and_share_one_disclaimer(self) -> None:
+        checks = [(name, check_service_status(name)) for name in ("Outlook", "Network")]
+        response = include_simulated_diagnostics("", checks)
+        self.assertIn("Outlook status: not_checked", response)
+        self.assertIn("Network status: not_checked", response)
+        self.assertEqual(response.count("Simulated diagnostic only."), 1)
 
     def test_approved_validation_marks_state_and_escalates_loop(self) -> None:
         context = SimpleNamespace(
